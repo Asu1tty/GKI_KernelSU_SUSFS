@@ -189,6 +189,110 @@ class FullMatrixTests(unittest.TestCase):
             self.assertTrue((root / 'output' / archive.name).exists())
             self.assertTrue((root / 'output' / 'build-info-android13-5.10-198.json').exists())
 
+    def test_kpm_config_validation_and_env_precedence(self):
+        cfg = BuildConfig('android13', '5.10', '198', '2024-01')
+        self.assertEqual(['e00'], cfg.resolve_kpm_expected_versions({}))
+        self.assertEqual(
+            ['e00', 'd09'],
+            cfg.resolve_kpm_expected_versions({'KPM_EXPECTED_VERSIONS': '0xe00, d09'}),
+        )
+        self.assertEqual(
+            'https://example.com/kpimg',
+            cfg.resolve_kpm_image_url({'KPM_IMAGE_URL': 'https://example.com/kpimg'}),
+        )
+        explicit = BuildConfig(
+            'android13', '5.10', '198', '2024-01',
+            kpm_image_url='/abs/path/kpimg',
+            kpm_image_sha256='ABCDEF',
+            kpm_expected_versions='0xe00',
+        )
+        self.assertEqual('/abs/path/kpimg', explicit.resolve_kpm_image_url({'KPM_IMAGE_URL': 'https://ignored'}))
+        self.assertEqual('abcdef', explicit.resolve_kpm_image_sha256({'KPM_IMAGE_SHA256': '1234'}))
+        self.assertEqual(['e00'], explicit.resolve_kpm_expected_versions({}))
+        with self.assertRaises(ValueError):
+            BuildConfig('android13', '5.10', '198', '2024-01', kpm_image_url='http://insecure.example/kpimg')
+        with self.assertRaises(ValueError):
+            BuildConfig('android13', '5.10', '198', '2024-01', kpm_tools_url='relative/kptools')
+
+    def test_patch_kpm_image_handles_show_secrets_and_sha256(self):
+        import hashlib
+        previous_cwd = Path.cwd()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                fake_kpimg = root / 'src_kpimg'
+                kpimg_data = b'KP1158' + b'\x00' * 70000
+                fake_kpimg.write_bytes(kpimg_data)
+                good_sha = hashlib.sha256(kpimg_data).hexdigest()
+
+                fake_kptools = root / 'src_kptools'
+                fake_kptools.write_text(
+                    '#!/bin/sh\n'
+                    'if [ "$1" = "-p" ]; then\n'
+                    '  cp Image oImage\n'
+                    '  exit 0\n'
+                    'fi\n'
+                    'if [ "$1" = "-l" ] && [ "$2" = "--show-secrets" ]; then\n'
+                    '  printf "[kernel]\\npatched=true\\n[kpimg]\\nversion=0xe00\\nsuperkey=\\n"\n'
+                    '  exit 0\n'
+                    'fi\n'
+                    'if [ "$1" = "-l" ]; then\n'
+                    '  printf "[kernel]\\npatched=true\\n[kpimg]\\nversion=0xe00\\nsuperkey=<redacted>\\n"\n'
+                    '  exit 0\n'
+                    'fi\n'
+                    'exit 2\n'
+                )
+                fake_kptools.chmod(0o755)
+
+                cfg = BuildConfig(
+                    'android13', '5.10', '198', '2024-01',
+                    kpm_tools_url=str(fake_kptools),
+                    kpm_image_url=str(fake_kpimg),
+                    kpm_image_sha256=good_sha,
+                    kpm_expected_versions='e00',
+                )
+                builder = KernelBuilder(cfg, str(root / 'ws'))
+                dist = builder.work_dir / 'out/android13-5.10/dist'
+                common = builder.work_dir / 'out/android13-5.10/common'
+                dist.mkdir(parents=True)
+                common.mkdir(parents=True)
+                (common / '.config').write_text('CONFIG_KPM=y\n')
+                (dist / 'Image').write_bytes(b'raw-image')
+
+                orig_run = builder._run_cmd
+                def stub_run(cmd, check=True, capture_output=False):
+                    if cmd.startswith('lz4 '):
+                        (dist / 'Image.lz4').write_bytes(b'lz4-image')
+                        return subprocess.CompletedProcess(cmd, 0, '', '')
+                    return orig_run(cmd, check=check, capture_output=capture_output)
+
+                with patch.object(builder, '_run_cmd', side_effect=stub_run):
+                    builder.patch_kpm_image()
+                self.assertTrue((dist / 'Image.lz4').is_file())
+
+                # Wrong SHA-256 must fail before patching
+                bad_cfg = BuildConfig(
+                    'android13', '5.10', '198', '2024-01',
+                    kpm_tools_url=str(fake_kptools),
+                    kpm_image_url=str(fake_kpimg),
+                    kpm_image_sha256='0' * 64,
+                )
+                bad_builder = KernelBuilder(bad_cfg, str(root / 'ws'))
+                with self.assertRaisesRegex(RuntimeError, 'SHA-256'):
+                    bad_builder.patch_kpm_image()
+
+                # Non-empty superkey must be rejected
+                fake_kptools.write_text(
+                    '#!/bin/sh\n'
+                    'if [ "$1" = "-p" ]; then cp Image oImage; exit 0; fi\n'
+                    'printf "[kernel]\\npatched=true\\n[kpimg]\\nversion=0xe00\\nsuperkey=123\\n"\n'
+                )
+                fake_kptools.chmod(0o755)
+                with self.assertRaisesRegex(RuntimeError, 'superkey'):
+                    builder.patch_kpm_image()
+        finally:
+            os.chdir(previous_cwd)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -1,7 +1,9 @@
 from dataclasses import dataclass
 from typing import Optional
 from enum import Enum
+import os
 import re
+from urllib.parse import urlparse
 import urllib.request
 import ssl
 
@@ -97,6 +99,37 @@ LEGACY_FIXES = {
 OP8E_PATCH_URL = "https://github.com/zzh20188/GKI_KernelSU_SUSFS/raw/refs/heads/dev/hmbird_patch.c"
 KPM_TOOLS_URL = "https://raw.githubusercontent.com/SukiSU-Ultra/SukiSU_patch/eec45788c9a115e5498040298133336d6b6071dd/kpm/kptools-linux"
 KPM_IMAGE_URL = "https://raw.githubusercontent.com/SukiSU-Ultra/SukiSU_patch/eec45788c9a115e5498040298133336d6b6071dd/kpm/kpimg"
+KPM_EXPECTED_VERSIONS = "e00"
+
+KPM_TOOLS_URL_ENV = "KPM_TOOLS_URL"
+KPM_IMAGE_URL_ENV = "KPM_IMAGE_URL"
+KPM_IMAGE_SHA256_ENV = "KPM_IMAGE_SHA256"
+KPM_EXPECTED_VERSIONS_ENV = "KPM_EXPECTED_VERSIONS"
+
+
+def validate_kpm_source(source: str, label: str = "KPM source") -> str:
+    value = source.strip()
+    if value.startswith("https://"):
+        parsed = urlparse(value)
+        if parsed.scheme == "https" and parsed.netloc:
+            return value
+    elif os.path.isabs(value):
+        return value
+    raise ValueError(f"无效的 {label}: {source!r}. 仅支持 https:// URL 或本地绝对路径")
+
+
+def normalize_kpm_version(version: str) -> str:
+    value = version.strip().lower()
+    if value.startswith("0x"):
+        value = value[2:]
+    return value
+
+
+def parse_kpm_expected_versions(raw: str) -> list[str]:
+    versions = [normalize_kpm_version(item) for item in raw.split(",") if item.strip()]
+    if not versions:
+        raise ValueError(f"无效的 kpm_expected_versions: {raw!r}. 需要逗号分隔的版本列表，例如 e00")
+    return versions
 
 
 @dataclass
@@ -119,6 +152,10 @@ class BuildConfig:
     custom_version: Optional[str] = None
     revision: Optional[str] = None
     build_id: Optional[str] = None
+    kpm_tools_url: Optional[str] = None
+    kpm_image_url: Optional[str] = None
+    kpm_image_sha256: Optional[str] = None
+    kpm_expected_versions: Optional[str] = None
 
     def __post_init__(self):
         self._validate_android_version()
@@ -126,6 +163,7 @@ class BuildConfig:
         self._validate_kernel_android_compat()
         self._validate_sub_level()
         self._validate_ksu_version_code()
+        self._validate_kpm_config()
         self._set_build_id()
 
     def _validate_android_version(self):
@@ -155,6 +193,42 @@ class BuildConfig:
             raise ValueError(f"无效的 ksu_version_code: {self.ksu_version_code}. 需要整数，例如 40900")
         if int(self.ksu_version_code) < 40000:
             raise ValueError(f"无效的 ksu_version_code: {self.ksu_version_code}. 需要 >= 40000")
+
+    def _validate_kpm_config(self):
+        if self.kpm_tools_url not in (None, ""):
+            validate_kpm_source(self.kpm_tools_url, "kpm_tools_url")
+        if self.kpm_image_url not in (None, ""):
+            validate_kpm_source(self.kpm_image_url, "kpm_image_url")
+        if self.kpm_expected_versions not in (None, ""):
+            parse_kpm_expected_versions(self.kpm_expected_versions)
+        if self.use_kpm:
+            self.resolve_kpm_tools_url()
+            self.resolve_kpm_image_url()
+            self.resolve_kpm_expected_versions()
+
+    def resolve_kpm_tools_url(self, env: Optional[dict] = None) -> str:
+        env_map = os.environ if env is None else env
+        raw = (self.kpm_tools_url or "").strip() or (env_map.get(KPM_TOOLS_URL_ENV) or "").strip() or KPM_TOOLS_URL
+        return validate_kpm_source(raw, "kpm_tools_url")
+
+    def resolve_kpm_image_url(self, env: Optional[dict] = None) -> str:
+        env_map = os.environ if env is None else env
+        raw = (self.kpm_image_url or "").strip() or (env_map.get(KPM_IMAGE_URL_ENV) or "").strip() or KPM_IMAGE_URL
+        return validate_kpm_source(raw, "kpm_image_url")
+
+    def resolve_kpm_image_sha256(self, env: Optional[dict] = None) -> Optional[str]:
+        env_map = os.environ if env is None else env
+        raw = (self.kpm_image_sha256 or "").strip() or (env_map.get(KPM_IMAGE_SHA256_ENV) or "").strip()
+        return raw.lower() if raw else None
+
+    def resolve_kpm_expected_versions(self, env: Optional[dict] = None) -> list[str]:
+        env_map = os.environ if env is None else env
+        raw = (
+            (self.kpm_expected_versions or "").strip()
+            or (env_map.get(KPM_EXPECTED_VERSIONS_ENV) or "").strip()
+            or KPM_EXPECTED_VERSIONS
+        )
+        return parse_kpm_expected_versions(raw)
 
     def _set_build_id(self):
         if self.build_id is None:
@@ -201,6 +275,12 @@ class BuildConfig:
             "custom_version": self.custom_version,
             "revision": self.revision,
             "build_id": self.build_id,
+            "kpm_tools_url": self.resolve_kpm_tools_url() if self.use_kpm else self.kpm_tools_url,
+            "kpm_image_url": self.resolve_kpm_image_url() if self.use_kpm else self.kpm_image_url,
+            "kpm_image_sha256": self.resolve_kpm_image_sha256() if self.use_kpm else self.kpm_image_sha256,
+            "kpm_expected_versions": (
+                ",".join(self.resolve_kpm_expected_versions()) if self.use_kpm else self.kpm_expected_versions
+            ),
         }
 
 

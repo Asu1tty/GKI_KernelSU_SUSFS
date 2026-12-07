@@ -7,7 +7,38 @@ This is the verified build recipe for Pixel 6 Pro (`raven`) running
 at build-script commit `c2588b4`. On 2026-11-05, the resulting kernel booted
 to Android (`sys.boot_completed=1`), and the manager displayed KPM.
 
-## Current 41150 / v4.3.0-r2 target
+## Current 41150 / v4.3.0-r2 target (fixed `0xe00` `kpimg`)
+
+The workflow supports overriding `kpm_tools_url`, `kpm_image_url`,
+`kpm_image_sha256`, and `kpm_expected_versions` (via `workflow_dispatch` inputs,
+CLI flags, or environment variables), patches with an empty superkey (no `-s 123`),
+and verifies both the payload SHA-256 and `kptools-linux -l --show-secrets -i oImage`.
+
+For SukiSU `0.14.0` (`0xe00`) with the module-unload retention fix
+(`kp-fix.patch` on `SukiSU-Nova/SukiSU_KernelPatch_patch@1c5b608`, built with
+Arm GNU Toolchain `12.2.rel1`, preserving `_paging_init` `#0x290` frame):
+
+- Release asset: `https://github.com/Asu1tty/GKI_KernelSU_SUSFS/releases/download/kpimg-e00-g6fix-20261207/kpimg`
+- SHA-256: `3b7b712183b02d6dc8eb74924d6516171c78172e2054abafccc037b800bc525b`
+
+```bash
+gh workflow run kernel-build.yml \
+  -R Asu1tty/GKI_KernelSU_SUSFS \
+  --ref main \
+  -f android_version=android13 -f kernel_version=5.10 \
+  -f sub_level=198 -f os_patch_level=2024-01 \
+  -f 'kernelsu_version=Stable(标准)' \
+  -f kernelsu_commit=1cfa57340590971cba7521ed536da8ebbedc5f0a \
+  -f susfs_commit=8a120081f2739bc0e4b1f6a389d8236f22944acc \
+  -f ksu_version_code=41150 -f use_kpm=true -f avc_log_spoof=true \
+  -f kpm_image_url=https://github.com/Asu1tty/GKI_KernelSU_SUSFS/releases/download/kpimg-e00-g6fix-20261207/kpimg \
+  -f kpm_image_sha256=3b7b712183b02d6dc8eb74924d6516171c78172e2054abafccc037b800bc525b \
+  -f kpm_expected_versions=e00 \
+  -f use_zram=false -f BBG=false -f supp_op=false \
+  -f set_defbbr=false -f make_release=false -f send_telegram=false
+```
+
+## Previous 41150 / v4.3.0-r2 target
 
 The current target uses the same verified GKI and SukiSU builtin commits, but
 aligns the kernel with the

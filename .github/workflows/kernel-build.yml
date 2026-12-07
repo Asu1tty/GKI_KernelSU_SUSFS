@@ -80,6 +80,26 @@ on:
         required: true
         type: boolean
         default: true
+      kpm_tools_url:
+        description: 'KPM 工具 (kptools-linux) 来源，支持 https:// URL 或本地绝对路径 (可选；留空时读取环境变量 KPM_TOOLS_URL，再回退默认固定 URL)'
+        required: false
+        type: string
+        default: ''
+      kpm_image_url:
+        description: 'KPM payload (kpimg) 来源，支持 https:// URL 或本地绝对路径 (可选；留空时读取环境变量 KPM_IMAGE_URL，再回退默认固定 URL)'
+        required: false
+        type: string
+        default: ''
+      kpm_image_sha256:
+        description: 'KPM payload (kpimg) 期望 SHA-256 摘要 (可选；留空时读取环境变量 KPM_IMAGE_SHA256，均未设置时打印实际摘要并继续)'
+        required: false
+        type: string
+        default: ''
+      kpm_expected_versions:
+        description: 'KPM payload 允许版本列表，逗号分隔 (可选；留空时读取环境变量 KPM_EXPECTED_VERSIONS，默认 e00)'
+        required: false
+        type: string
+        default: ''
       avc_log_spoof:
         description: '启用 AVC log spoofing'
         required: true
@@ -162,6 +182,11 @@ jobs:
             ${{ github.event.inputs.android_version }}-${{ github.event.inputs.kernel_version }}-${{ github.event.inputs.sub_level }}-ccache-
 
       - name: Build kernel
+        env:
+          INPUT_KPM_TOOLS_URL: ${{ github.event.inputs.kpm_tools_url }}
+          INPUT_KPM_IMAGE_URL: ${{ github.event.inputs.kpm_image_url }}
+          INPUT_KPM_IMAGE_SHA256: ${{ github.event.inputs.kpm_image_sha256 }}
+          INPUT_KPM_EXPECTED_VERSIONS: ${{ github.event.inputs.kpm_expected_versions }}
         run: |
           cd ./.github/workflows/scripts
 
@@ -184,7 +209,13 @@ jobs:
           [ -z "${{ github.event.inputs.custom_version }}" ] || ARGS="$ARGS --custom-version=${{ github.event.inputs.custom_version }}"
           [ "${{ github.event.inputs.make_release }}" = "true" ] || ARGS="$ARGS --no-release"
 
-          python3 build.py $ARGS
+          EXTRA_ARGS=()
+          [ -z "$INPUT_KPM_TOOLS_URL" ] || EXTRA_ARGS+=(--kpm-tools-url "$INPUT_KPM_TOOLS_URL")
+          [ -z "$INPUT_KPM_IMAGE_URL" ] || EXTRA_ARGS+=(--kpm-image-url "$INPUT_KPM_IMAGE_URL")
+          [ -z "$INPUT_KPM_IMAGE_SHA256" ] || EXTRA_ARGS+=(--kpm-image-sha256 "$INPUT_KPM_IMAGE_SHA256")
+          [ -z "$INPUT_KPM_EXPECTED_VERSIONS" ] || EXTRA_ARGS+=(--kpm-expected-versions "$INPUT_KPM_EXPECTED_VERSIONS")
+
+          python3 build.py $ARGS "${EXTRA_ARGS[@]}"
 
       - name: Prepare artifacts
         run: |

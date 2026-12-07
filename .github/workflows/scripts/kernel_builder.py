@@ -1,4 +1,6 @@
+import hashlib
 import os
+import shlex
 import shutil
 import subprocess
 import logging
@@ -10,7 +12,8 @@ from patch_compat import adapt_namespace_context
 
 from config import (BuildConfig, KSU_REPO_CONFIG, SUSFS_REPO_CONFIG, SUKISU_PATCH_REPO_CONFIG,
                    ANYKERNEL_CONFIG, KERNEL_PATCHES_CONFIG, BBG_CONFIG, TOOLCHAIN_CONFIG,
-                   LEGACY_FIXES, OP8E_PATCH_URL, KPM_TOOLS_URL, KPM_IMAGE_URL)
+                   LEGACY_FIXES, OP8E_PATCH_URL, KPM_TOOLS_URL, KPM_IMAGE_URL,
+                   normalize_kpm_version)
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
@@ -818,6 +821,48 @@ CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y
             logger.error(f"编译过程出错: {e}")
             return False
 
+    def _fetch_kpm_file(self, source: str, dest: Path, label: str):
+        if source.startswith("https://"):
+            self._run_cmd(f"curl -fLSs {shlex.quote(source)} -o {shlex.quote(str(dest))}")
+            return
+        src_path = Path(source)
+        if not src_path.is_file():
+            raise RuntimeError(f"找不到本地 {label} 文件: {src_path}")
+        if src_path.resolve() != dest.resolve():
+            if dest.exists():
+                dest.unlink()
+            shutil.copyfile(src_path, dest)
+
+    @staticmethod
+    def _extract_kpimg_version(patch_info: str) -> Optional[str]:
+        in_kpimg = False
+        fallback = None
+        for raw_line in patch_info.splitlines():
+            line = raw_line.strip()
+            if line.startswith("[") and line.endswith("]"):
+                in_kpimg = line.lower() == "[kpimg]"
+                continue
+            if line.startswith("version="):
+                val = line.split("=", 1)[1].strip()
+                if in_kpimg:
+                    return val
+                if fallback is None:
+                    fallback = val
+        return fallback
+
+    def _inspect_patched_image(self, image_name: str = "oImage") -> str:
+        # kptools 0.14.0+ redacts superkey unless --show-secrets is supplied.
+        # Probe with --show-secrets first, falling back to plain -l for older tools.
+        quoted = shlex.quote(image_name)
+        res = self._run_cmd(
+            f"./kptools-linux -l --show-secrets -i {quoted}",
+            check=False,
+            capture_output=True,
+        )
+        if res.returncode == 0 and res.stdout:
+            return res.stdout
+        return self._run_cmd(f"./kptools-linux -l -i {quoted}", capture_output=True).stdout
+
     def patch_kpm_image(self):
         if not self.config.use_kpm or self.config.kernel_version == "6.6":
             return
@@ -835,18 +880,66 @@ CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y
         if not image_dir.exists():
             raise RuntimeError(f"找不到 KPM 待修补镜像目录: {image_dir}")
         self._chdir(image_dir)
-        self._run_cmd(f"curl -fLSs {KPM_TOOLS_URL} -o kptools-linux && "
-                      f"curl -fLSs {KPM_IMAGE_URL} -o kpimg && chmod 755 kptools-linux")
+
+        kpm_tools_source = self.config.resolve_kpm_tools_url()
+        kpm_image_source = self.config.resolve_kpm_image_url()
+        expected_sha256 = self.config.resolve_kpm_image_sha256()
+        expected_versions = self.config.resolve_kpm_expected_versions()
+
+        logger.info(f"KPM 工具来源: {kpm_tools_source}")
+        logger.info(f"KPM payload 来源: {kpm_image_source}")
+
+        kptools = image_dir / "kptools-linux"
         kpimg = image_dir / "kpimg"
-        if kpimg.stat().st_size < 65536 or kpimg.read_bytes()[:2] != b"KP":
+        self._fetch_kpm_file(kpm_tools_source, kptools, "kptools-linux")
+        self._fetch_kpm_file(kpm_image_source, kpimg, "kpimg")
+        os.chmod(kptools, 0o755)
+
+        kpimg_bytes = kpimg.read_bytes()
+        kpimg_sha256 = hashlib.sha256(kpimg_bytes).hexdigest()
+        if expected_sha256:
+            if kpimg_sha256 != expected_sha256:
+                raise RuntimeError(
+                    f"KPM payload SHA-256 校验失败: expected={expected_sha256}, observed={kpimg_sha256}"
+                )
+            logger.info(f"KPM payload SHA-256 校验通过: {kpimg_sha256}")
+        else:
+            logger.info(f"未设置 KPM payload SHA-256，跳过校验 (observed={kpimg_sha256})")
+
+        if len(kpimg_bytes) < 65536 or kpimg_bytes[:2] != b"KP":
             raise RuntimeError(f"KPM payload 不完整: {kpimg}")
-        self._run_cmd("./kptools-linux -p -i Image -k kpimg -s 123 -o oImage")
+        self._run_cmd("./kptools-linux -p -i Image -k kpimg -o oImage")
         patched_image = image_dir / "oImage"
         if not patched_image.is_file() or patched_image.stat().st_size == 0:
             raise RuntimeError(f"KPM 修补没有生成 oImage: {patched_image}")
-        patch_info = self._run_cmd("./kptools-linux -l -i oImage", capture_output=True).stdout
-        if "patched=true" not in patch_info or "version=0xe00" not in patch_info:
-            raise RuntimeError(f"KPM 镜像校验失败: {patch_info}")
+        patch_info = self._inspect_patched_image("oImage")
+        observed_version = self._extract_kpimg_version(patch_info)
+        normalized_version = normalize_kpm_version(observed_version) if observed_version else ""
+        superkey_matches = re.findall(r'^superkey=(.*)$', patch_info, re.MULTILINE)
+        has_empty_superkey = bool(superkey_matches) and all(s.rstrip("\r") == "" for s in superkey_matches)
+
+        errors = []
+        if "patched=true" not in patch_info:
+            errors.append("未检测到 patched=true")
+        if not observed_version or normalized_version not in expected_versions:
+            errors.append(
+                f"payload 版本不在允许列表 (observed={observed_version or '<missing>'}, "
+                f"expected={','.join(expected_versions)})"
+            )
+        if not has_empty_superkey:
+            observed_sk = superkey_matches[0].rstrip("\r") if superkey_matches else "<missing>"
+            errors.append(f"superkey 必须为空 (observed={observed_sk!r})")
+        if errors:
+            raise RuntimeError(
+                f"KPM 镜像校验失败 ({'; '.join(errors)}): observed_version={observed_version or '<missing>'}, "
+                f"kpimg_sha256={kpimg_sha256}\n{patch_info}"
+            )
+
+        patch_info_inline = " | ".join(line.strip() for line in patch_info.splitlines() if line.strip())
+        logger.info(
+            f"KPM 镜像信息: kpimg_sha256={kpimg_sha256}, version={observed_version}, "
+            f"patch_info={patch_info_inline}"
+        )
         self._run_cmd("mv oImage Image")
         self._run_cmd("lz4 -l -9 -f Image Image.lz4")
 

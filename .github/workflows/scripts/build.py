@@ -37,6 +37,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--ksu-version-code", dest="ksu_version_code", default=None)
     parser.add_argument("--zram", action="store_true")
     parser.add_argument("--no-kpm", action="store_true")
+    parser.add_argument("--kpm-tools-url", dest="kpm_tools_url", default=None)
+    parser.add_argument("--kpm-image-url", dest="kpm_image_url", default=None)
+    parser.add_argument("--kpm-image-sha256", dest="kpm_image_sha256", default=None)
+    parser.add_argument("--kpm-expected-versions", dest="kpm_expected_versions", default=None)
     parser.add_argument("--no-avc-log-spoof", dest="avc_log_spoof",
                         action="store_false", default=True)
     parser.add_argument("--bbg", action="store_true")
@@ -78,6 +82,10 @@ def create_build_config(args: argparse.Namespace) -> BuildConfig:
         make_release=not args.no_release,
         custom_version=args.custom_version,
         revision=args.revision,
+        kpm_tools_url=args.kpm_tools_url,
+        kpm_image_url=args.kpm_image_url,
+        kpm_image_sha256=args.kpm_image_sha256,
+        kpm_expected_versions=args.kpm_expected_versions,
     )
 
 
@@ -146,6 +154,10 @@ def build_matrix(matrix_key: str, args: argparse.Namespace, workspace: str) -> l
                 make_release=not args.no_release,
                 custom_version=args.custom_version,
                 revision=cfg_data.get("revision"),
+                kpm_tools_url=args.kpm_tools_url,
+                kpm_image_url=args.kpm_image_url,
+                kpm_image_sha256=args.kpm_image_sha256,
+                kpm_expected_versions=args.kpm_expected_versions,
             )
 
             logger.info(f"\n{'=' * 60}\n构建配置: {config.config_name}\n{'=' * 60}")
