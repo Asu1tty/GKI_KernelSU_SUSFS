@@ -163,7 +163,7 @@ CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y
                 if branch:
                     cmd += f" -b {branch}"
                 logger.info(f"克隆 {name}...")
-                self._run_cmd(cmd, check=False)
+                self._run_cmd(cmd, check=True)
             else:
                 logger.info(f"{name} 已存在，跳过")
         self._apply_susfs_commit()

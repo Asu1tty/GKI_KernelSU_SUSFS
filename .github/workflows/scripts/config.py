@@ -20,7 +20,7 @@ def get_susfs_version() -> str:
 
     for branch in branches:
         try:
-            url = f"https://raw.githubusercontent.com/ShirkNeko/susfs4ksu/{branch}/kernel_patches/include/linux/susfs.h"
+            url = f"https://gitlab.com/simonpunk/susfs4ksu/-/raw/{branch}/kernel_patches/include/linux/susfs.h"
             req = urllib.request.Request(url, headers={'User-Agent': 'Python'})
             with urllib.request.urlopen(req, context=ssl_ctx, timeout=10) as response:
                 content = response.read().decode('utf-8')
@@ -73,10 +73,10 @@ KSU_REPO_CONFIG = {"repo_url": "https://github.com/SukiSU-Ultra/SukiSU-Ultra.git
                     "setup_script": "https://raw.githubusercontent.com/SukiSU-Ultra/SukiSU-Ultra/main/kernel/setup.sh"}
 
 # SUSFS 仓库配置
-SUSFS_REPO_CONFIG = {"repo_url": "https://github.com/ShirkNeko/susfs4ksu.git"}
+SUSFS_REPO_CONFIG = {"repo_url": "https://gitlab.com/simonpunk/susfs4ksu.git"}
 
 # SukiSU Patch 仓库配置
-SUKISU_PATCH_REPO_CONFIG = {"repo_url": "https://github.com/ShirkNeko/SukiSU_patch.git"}
+SUKISU_PATCH_REPO_CONFIG = {"repo_url": "https://github.com/SukiSU-Ultra/SukiSU_patch.git"}
 
 # AnyKernel3 仓库配置
 ANYKERNEL_CONFIG = {"repo_url": "https://github.com/WildPlusKernel/AnyKernel3.git", "branch": "gki-2.0"}
