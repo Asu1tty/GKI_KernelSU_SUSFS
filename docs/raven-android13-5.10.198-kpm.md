@@ -21,6 +21,13 @@ Arm GNU Toolchain `12.2.rel1`, preserving `_paging_init` `#0x290` frame):
 - Release asset: `https://github.com/Asu1tty/GKI_KernelSU_SUSFS/releases/download/kpimg-e00-g6fix-20261207/kpimg`
 - SHA-256: `3b7b712183b02d6dc8eb74924d6516171c78172e2054abafccc037b800bc525b`
 
+Action [47805980361](https://github.com/Asu1tty/GKI_KernelSU_SUSFS/actions/runs/47805980361)
+succeeded on 2026-12-07 at `main` commit `eafe503` (including `susfs4ksu` moved to canonical `https://gitlab.com/simonpunk/susfs4ksu.git`):
+- `Image` SHA-256: `d03899dad673c60fff48963cfcb9a91093bf670bcc042dbebd5c5a1aa1aa00ef`
+- `android13-5.10.198-2024-01-AnyKernel3.zip` SHA-256: `419dfc29cca2f89578c2f6f97a8e2c4cd64f787ff81357d2caaa9bd4a1c0d487`
+- Verified `kptools-linux -l --show-secrets -i Image`: `patched=true`, `version=0xe00`, `compile_time=03:00:00 Dec  7 2026`, empty `superkey`, zeroed `root_superkey`, `CONFIG_KSU=y`, `CONFIG_KPM=y`, `CONFIG_KSU_SUSFS=y`, `avc_log_spoof` enabled by default.
+- Verified live on QEMU `5.10.198` and real Pixel 6 Pro `raven` (`sys.boot_completed=1`, `ksud kpm version` = `3584 (03:00:00 Dec  7 2026)`, nonzero-exit `.text`/list retention PASS, reboot-only `TS_SYSCALL_SLOT_SAFE=1` P0 PASS). Note: `hook_unwrap_sync`/`fp_unwrap_syscalln_sync` remain unexported (retention-only `kp-fix.patch`, not `upgrade/main-lifecycle` slot retire/reclaim).
+
 ```bash
 gh workflow run kernel-build.yml \
   -R Asu1tty/GKI_KernelSU_SUSFS \

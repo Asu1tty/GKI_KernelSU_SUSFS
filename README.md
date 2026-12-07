@@ -171,7 +171,7 @@ python build.py --list-matrix
 | [KernelSU](https://kernelsu.org/zh_CN/) | SukiSU 内核Root方案 |
 | [SUSFS4](https://gitlab.com/simonpunk/susfs4ksu) | 内核层面辅助 KSU 隐藏的功能补丁 |
 | [BBR](https://blog.thinkin.top/archives/ke-pu-bbrdao-di-shi-shi-me) | TCP 拥塞控制算法 |
-| [LZ4KD](https://github.com/ShirkNeko/SukiSU_patch/tree/main/other) | 来自华为源码的 ZRAM 算法 |
+| [LZ4KD](https://github.com/SukiSU-Ultra/SukiSU_patch/tree/main/other) | 来自华为源码的 ZRAM 算法 |
 | [KPM](https://github.com/bmax121/KernelPatch) | 内核模块支持 |
 | [AVC log spoofing](https://github.com/SukiSU-Ultra/SukiSU-Ultra) | SUSFS 原生 AVC denial 日志上下文伪装，41150 管理器开关对应 feature id 10003 |
 | [Baseband-guard](https://github.com/vc-teahouse/Baseband-guard) | 基带安全防护 |
@@ -276,8 +276,8 @@ uname -r | sed 's/^[^-]*//'
 | 仓库 | 用途 |
 |------|------|
 | [SukiSU-Ultra](https://github.com/SukiSU-Ultra/SukiSU-Ultra) |  SukiSU-Ultra 源码和安装脚本 |
-| [susfs4ksu](https://github.com/ShirkNeko/susfs4ksu) | SUSFS 内核补丁 |
-| [SukiSU_patch](https://github.com/ShirkNeko/SukiSU_patch) | SukiSU-Ultra 附加补丁（ZRAM 等） |
+| [susfs4ksu](https://gitlab.com/simonpunk/susfs4ksu) | SUSFS 内核补丁 |
+| [SukiSU_patch](https://github.com/SukiSU-Ultra/SukiSU_patch) | SukiSU-Ultra 附加补丁（ZRAM 等） |
 | [AnyKernel3](https://github.com/WildPlusKernel/AnyKernel3) | 通用刷机包模板 |
 | [kernel_patches](https://github.com/Tools-cx-app/kernel_patches) | 内核补丁合集 |
 | [Baseband-guard](https://github.com/vc-teahouse/Baseband-guard) | 基带安全防护 |
