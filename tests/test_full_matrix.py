@@ -1,4 +1,5 @@
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -6,21 +7,18 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
-import types
 import unittest
 from unittest.mock import patch
 import zipfile
 
 SCRIPTS = Path(__file__).resolve().parents[1] / '.github/workflows/scripts'
 sys.path.insert(0, str(SCRIPTS))
-# Matrix and summary checks are offline; do not fetch an upstream version label.
-with patch.dict(sys.modules, {'config': types.SimpleNamespace(KERNEL_VERSION='test')}):
-    import matrix_generator
+import build
 import build_summary
+import matrix_generator
+from config import BuildConfig
+from kernel_builder import KernelBuilder
 from patch_compat import adapt_namespace_context
-with patch('urllib.request.urlopen', side_effect=OSError('offline test')):
-    from config import BuildConfig
-    from kernel_builder import KernelBuilder
 
 
 class FullMatrixTests(unittest.TestCase):
@@ -100,27 +98,23 @@ class FullMatrixTests(unittest.TestCase):
             self.assertFalse((builder.work_dir / 'KernelSU').exists())
 
     def test_real_packaging_outputs_can_be_collected(self):
-        previous_cwd = Path.cwd()
-        try:
-            with tempfile.TemporaryDirectory() as tmp:
-                root = Path(tmp)
-                config = BuildConfig('android13', '5.10', '198', '2024-01')
-                builder = KernelBuilder(config, tmp)
-                builder.anykernel_dir.mkdir()
-                (builder.anykernel_dir / 'anykernel.sh').write_text('# test template\n')
-                (builder.work_dir / 'Image').write_bytes(b'test kernel image')
-                artifacts = builder.create_anykernel_zips()
-                self.assertEqual(1, len(artifacts))
-                self.assertEqual(builder.work_dir, Path(artifacts[0]).parent)
-                self.assertTrue(Path(artifacts[0]).is_file())
-                result = root / 'result.json'
-                result.write_text(json.dumps({'total': 1, 'success': 1,
-                    'results': [{'artifacts': artifacts, 'config': config.to_dict()}]}))
-                build_summary.collect(result, root / 'uploaded')
-                with zipfile.ZipFile(root / 'uploaded' / Path(artifacts[0]).name) as archive:
-                    self.assertEqual(b'test kernel image', archive.read('Image'))
-        finally:
-            os.chdir(previous_cwd)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = BuildConfig('android13', '5.10', '198', '2024-01')
+            builder = KernelBuilder(config, tmp)
+            builder.anykernel_dir.mkdir()
+            (builder.anykernel_dir / 'anykernel.sh').write_text('# test template\n')
+            (builder.work_dir / 'Image').write_bytes(b'test kernel image')
+            artifacts = builder.create_anykernel_zips()
+            self.assertEqual(1, len(artifacts))
+            self.assertEqual(builder.work_dir, Path(artifacts[0]).parent)
+            self.assertTrue(Path(artifacts[0]).is_file())
+            result = root / 'result.json'
+            result.write_text(json.dumps({'total': 1, 'success': 1,
+                'results': [{'artifacts': artifacts, 'config': config.to_dict()}]}))
+            build_summary.collect(result, root / 'uploaded')
+            with zipfile.ZipFile(root / 'uploaded' / Path(artifacts[0]).name) as archive:
+                self.assertEqual(b'test kernel image', archive.read('Image'))
 
     def test_namespace_context_adaptation_preserves_functional_changes(self):
         source = '#include "internal.h"\n\n/* mounts */\n'
@@ -148,21 +142,78 @@ class FullMatrixTests(unittest.TestCase):
 
     def test_matrix_coverage_and_pins(self):
         matrix = matrix_generator.generate_build_matrix()
-        self.assertEqual(20, len(matrix))
-        ids = {(c['android'], c['kernel'], c['sub_level']) for c in matrix}
+        self.assertEqual(58, len(matrix))
+        ids = {(c['android'], c['kernel'], c['sub_level'], c['page_size']) for c in matrix}
         self.assertEqual(len(matrix), len(ids))
-        self.assertIn(('android13', '5.10', '198'), ids)
+        names = {c['config_name'] for c in matrix}
+        self.assertEqual(len(matrix), len(names))
+        self.assertIn(('android13', '5.10', '198', '4k'), ids)
+        self.assertIn(('android14', '6.1', '176', '16k'), ids)
+        self.assertIn(('android15', '6.6', '143', '16k'), ids)
+        self.assertIn(('android16', '6.12', '92', '16k'), ids)
+        self.assertIn(('android17', '6.18', '32', '16k'), ids)
         for cfg in matrix:
-            self.assertRegex(cfg['susfs_commit'], r'^[0-9a-f]{40}$')
-        self.assertEqual(['78', '90', '99', '124', '145'],
-                         [c['sub_level'] for c in matrix if c['kernel'] == '6.1'])
+            if cfg['kernel'] == '6.18':
+                self.assertEqual('', cfg['susfs_commit'])
+            else:
+                self.assertRegex(cfg['susfs_commit'], r'^[0-9a-f]{40}$')
+        self.assertEqual(
+            ['78', '90', '99', '124', '145', '157', '162', '172', '176', '176-16k', 'X'],
+            [c['label'] for c in matrix if c['kernel'] == '6.1'],
+        )
+        # Ensure kernel sorting orders 6.6 before 6.12 before 6.18 (tuple, not float).
+        kernels_seen = []
+        for cfg in matrix:
+            if cfg['kernel'] not in kernels_seen:
+                kernels_seen.append(cfg['kernel'])
+        self.assertEqual(['5.10', '5.15', '6.1', '6.6', '6.12', '6.18'], kernels_seen)
+
+    def test_kpm_effective_and_page_size_rules(self):
+        self.assertTrue(BuildConfig('android12', '5.10', '198', '2024-01', use_kpm=True).kpm_effective)
+        self.assertTrue(BuildConfig('android13', '5.10', '198', '2024-01', use_kpm=True).kpm_effective)
+        self.assertTrue(BuildConfig('android13', '5.15', '180', '2025-05', use_kpm=True).kpm_effective)
+        self.assertTrue(BuildConfig('android14', '6.1', '176', '2026-09', use_kpm=True).kpm_effective)
+        # 16k and 6.6/6.12/6.18 automatically disable KPM
+        self.assertFalse(BuildConfig('android14', '6.1', '176', '2026-09', page_size='16k', use_kpm=True).kpm_effective)
+        self.assertFalse(BuildConfig('android15', '6.6', '102', '2025-10', use_kpm=True).kpm_effective)
+        self.assertFalse(BuildConfig('android16', '6.12', '92', '2026-09', use_kpm=True).kpm_effective)
+        self.assertFalse(BuildConfig('android17', '6.18', '32', '2026-09', use_kpm=True).kpm_effective)
+        # 5.10/5.15 reject 16k
+        with self.assertRaises(ValueError):
+            BuildConfig('android13', '5.10', '198', '2024-01', page_size='16k')
+        # 16k config_name and artifact_prefix include -16k
+        cfg16 = BuildConfig('android16', '6.12', '92', '2026-09', page_size='16k')
+        self.assertEqual('android16-6.12-92-16k', cfg16.config_name)
+        self.assertEqual('android16-6.12.92-2026-09-16k', cfg16.artifact_prefix)
+
+    def test_archived_common_manifest_preserves_linkfiles(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = BuildConfig('android13', '5.10', '198', '2024-01')
+            builder = KernelBuilder(cfg, tmp)
+            manifest = builder.work_dir / '.repo/manifests/default.xml'
+            manifest.parent.mkdir(parents=True)
+            manifest.write_text(
+                '<?xml version="1.0" encoding="UTF-8"?>\n'
+                '<manifest>\n'
+                '  <project path="common" name="kernel/common" revision="android13-5.10-2024-01">\n'
+                '    <linkfile src="." dest=".source_date_epoch_dir" />\n'
+                '  </project>\n'
+                '</manifest>\n'
+            )
+            with patch.object(builder, '_resolve_common_revision', return_value='deprecated/android13-5.10-2024-01'):
+                rev = builder._pin_archived_common_branch('android13-5.10-2024-01')
+            self.assertEqual('deprecated/android13-5.10-2024-01', rev)
+            override = (builder.work_dir / '.repo/local_manifests/common-revision.xml').read_text()
+            self.assertIn('revision="deprecated/android13-5.10-2024-01"', override)
+            self.assertIn('.source_date_epoch_dir', override)
+            self.assertNotIn('.bazelignore', override)
 
     def test_summary_includes_failures_cancelled_and_missing(self):
         matrix = matrix_generator.generate_build_matrix()[:4]
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             for cfg, status in zip(matrix, ['success', 'failure', 'cancelled']):
-                name = f"{cfg['android']}-{cfg['kernel']}-{cfg['sub_level']}"
+                name = cfg['config_name']
                 (root / f'{name}.status').write_text(f'{name}:outcome={status}\n')
             with contextlib.redirect_stdout(io.StringIO()):
                 counts = build_summary.summarize(root, root / 'summary.md', matrix, {})
@@ -215,83 +266,117 @@ class FullMatrixTests(unittest.TestCase):
             BuildConfig('android13', '5.10', '198', '2024-01', kpm_tools_url='relative/kptools')
 
     def test_patch_kpm_image_handles_show_secrets_and_sha256(self):
-        import hashlib
-        previous_cwd = Path.cwd()
-        try:
-            with tempfile.TemporaryDirectory() as tmp:
-                root = Path(tmp)
-                fake_kpimg = root / 'src_kpimg'
-                kpimg_data = b'KP1158' + b'\x00' * 70000
-                fake_kpimg.write_bytes(kpimg_data)
-                good_sha = hashlib.sha256(kpimg_data).hexdigest()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake_kpimg = root / 'src_kpimg'
+            kpimg_data = b'KP1158' + b'\x00' * 70000
+            fake_kpimg.write_bytes(kpimg_data)
+            good_sha = hashlib.sha256(kpimg_data).hexdigest()
 
-                fake_kptools = root / 'src_kptools'
-                fake_kptools.write_text(
-                    '#!/bin/sh\n'
-                    'if [ "$1" = "-p" ]; then\n'
-                    '  cp Image oImage\n'
-                    '  exit 0\n'
-                    'fi\n'
-                    'if [ "$1" = "-l" ] && [ "$2" = "--show-secrets" ]; then\n'
-                    '  printf "[kernel]\\npatched=true\\n[kpimg]\\nversion=0xe00\\nsuperkey=\\n"\n'
-                    '  exit 0\n'
-                    'fi\n'
-                    'if [ "$1" = "-l" ]; then\n'
-                    '  printf "[kernel]\\npatched=true\\n[kpimg]\\nversion=0xe00\\nsuperkey=<redacted>\\n"\n'
-                    '  exit 0\n'
-                    'fi\n'
-                    'exit 2\n'
-                )
-                fake_kptools.chmod(0o755)
+            fake_kptools = root / 'src_kptools'
+            fake_kptools.write_text(
+                '#!/bin/sh\n'
+                'if [ "$1" = "-p" ]; then\n'
+                '  cp Image oImage\n'
+                '  exit 0\n'
+                'fi\n'
+                'if [ "$1" = "-l" ] && [ "$2" = "--show-secrets" ]; then\n'
+                '  printf "[kernel]\\npatched=true\\n[kpimg]\\nversion=0xe00\\nsuperkey=\\n"\n'
+                '  exit 0\n'
+                'fi\n'
+                'if [ "$1" = "-l" ]; then\n'
+                '  printf "[kernel]\\npatched=true\\n[kpimg]\\nversion=0xe00\\nsuperkey=<redacted>\\n"\n'
+                '  exit 0\n'
+                'fi\n'
+                'exit 2\n'
+            )
+            fake_kptools.chmod(0o755)
 
-                cfg = BuildConfig(
-                    'android13', '5.10', '198', '2024-01',
-                    kpm_tools_url=str(fake_kptools),
-                    kpm_image_url=str(fake_kpimg),
-                    kpm_image_sha256=good_sha,
-                    kpm_expected_versions='e00',
-                )
-                builder = KernelBuilder(cfg, str(root / 'ws'))
-                dist = builder.work_dir / 'out/android13-5.10/dist'
-                common = builder.work_dir / 'out/android13-5.10/common'
-                dist.mkdir(parents=True)
-                common.mkdir(parents=True)
-                (common / '.config').write_text('CONFIG_KPM=y\n')
-                (dist / 'Image').write_bytes(b'raw-image')
+            cfg = BuildConfig(
+                'android13', '5.10', '198', '2024-01',
+                kpm_tools_url=str(fake_kptools),
+                kpm_image_url=str(fake_kpimg),
+                kpm_image_sha256=good_sha,
+                kpm_expected_versions='e00',
+            )
+            builder = KernelBuilder(cfg, str(root / 'ws'))
+            dist = builder.work_dir / 'out/android13-5.10/dist'
+            common = builder.work_dir / 'out/android13-5.10/common'
+            dist.mkdir(parents=True)
+            common.mkdir(parents=True)
+            (common / '.config').write_text('CONFIG_KPM=y\n')
+            (dist / 'Image').write_bytes(b'raw-image')
 
-                orig_run = builder._run_cmd
-                def stub_run(cmd, check=True, capture_output=False):
-                    if cmd.startswith('lz4 '):
-                        (dist / 'Image.lz4').write_bytes(b'lz4-image')
-                        return subprocess.CompletedProcess(cmd, 0, '', '')
-                    return orig_run(cmd, check=check, capture_output=capture_output)
+            orig_run = builder._run_cmd
+            def stub_run(cmd, cwd=None, check=True, capture_output=False, **kwargs):
+                if cmd.startswith('lz4 '):
+                    (dist / 'Image.lz4').write_bytes(b'lz4-image')
+                    return subprocess.CompletedProcess(cmd, 0, '', '')
+                return orig_run(cmd, cwd=cwd, check=check, capture_output=capture_output, **kwargs)
 
-                with patch.object(builder, '_run_cmd', side_effect=stub_run):
-                    builder.patch_kpm_image()
-                self.assertTrue((dist / 'Image.lz4').is_file())
+            with patch.object(builder, '_run_cmd', side_effect=stub_run):
+                builder.patch_kpm_image()
+            self.assertTrue((dist / 'Image.lz4').is_file())
+            self.assertEqual(good_sha, builder.kpimg_sha256_actual)
+            self.assertEqual('0xe00', builder.kpimg_version_actual)
 
-                # Wrong SHA-256 must fail before patching
-                bad_cfg = BuildConfig(
-                    'android13', '5.10', '198', '2024-01',
-                    kpm_tools_url=str(fake_kptools),
-                    kpm_image_url=str(fake_kpimg),
-                    kpm_image_sha256='0' * 64,
-                )
-                bad_builder = KernelBuilder(bad_cfg, str(root / 'ws'))
-                with self.assertRaisesRegex(RuntimeError, 'SHA-256'):
-                    bad_builder.patch_kpm_image()
+            # Wrong SHA-256 must fail before patching
+            bad_cfg = BuildConfig(
+                'android13', '5.10', '198', '2024-01',
+                kpm_tools_url=str(fake_kptools),
+                kpm_image_url=str(fake_kpimg),
+                kpm_image_sha256='0' * 64,
+            )
+            bad_builder = KernelBuilder(bad_cfg, str(root / 'ws'))
+            with self.assertRaisesRegex(RuntimeError, 'SHA-256'):
+                bad_builder.patch_kpm_image()
 
-                # Non-empty superkey must be rejected
-                fake_kptools.write_text(
-                    '#!/bin/sh\n'
-                    'if [ "$1" = "-p" ]; then cp Image oImage; exit 0; fi\n'
-                    'printf "[kernel]\\npatched=true\\n[kpimg]\\nversion=0xe00\\nsuperkey=123\\n"\n'
-                )
-                fake_kptools.chmod(0o755)
-                with self.assertRaisesRegex(RuntimeError, 'superkey'):
-                    builder.patch_kpm_image()
-        finally:
-            os.chdir(previous_cwd)
+            # Non-empty superkey must be rejected
+            fake_kptools.write_text(
+                '#!/bin/sh\n'
+                'if [ "$1" = "-p" ]; then cp Image oImage; exit 0; fi\n'
+                'printf "[kernel]\\npatched=true\\n[kpimg]\\nversion=0xe00\\nsuperkey=123\\n"\n'
+            )
+            fake_kptools.chmod(0o755)
+            with self.assertRaisesRegex(RuntimeError, 'superkey'):
+                builder.patch_kpm_image()
+
+    def test_from_env_parses_kpm_avc_and_page_size(self):
+        env = {
+            'ANDROID_VERSION': 'android16',
+            'KERNEL_VERSION': '6.12',
+            'SUB_LEVEL': '92',
+            'OS_PATCH_LEVEL': '2026-09',
+            'PAGE_SIZE': '16k',
+            'KSU_COMMIT': '1cfa57340590971cba7521ed536da8ebbedc5f0a',
+            'KSU_VERSION_CODE': '41150',
+            'USE_KPM': 'true',
+            'INPUT_KPM_IMAGE_URL': 'https://example.com/kpimg',
+            'INPUT_KPM_IMAGE_SHA256': 'deadbeef',
+            'INPUT_KPM_EXPECTED_VERSIONS': 'e00',
+            'USE_AVC_LOG_SPOOF': 'true',
+        }
+        with patch.dict(os.environ, env, clear=False):
+            args = build.parse_args(['--from-env', '--dry-run'])
+            cfg = build.create_build_config(args)
+        self.assertEqual('android16-6.12-92-16k', cfg.config_name)
+        self.assertEqual('41150', cfg.ksu_version_code)
+        self.assertFalse(cfg.kpm_effective)
+        self.assertTrue(cfg.avc_log_spoof_effective)
+        self.assertEqual('68f62fae75ada3959f816841a3c64299383521ed', cfg.susfs_commit)
+
+    def test_workflows_wire_kpm_inputs(self):
+        workflows_dir = Path(__file__).resolve().parents[1] / '.github/workflows'
+        for name in ('build-kernels.yml', 'kernel-build.yml'):
+            workflow = (workflows_dir / name).read_text()
+            for input_name, env_name in [
+                ('kpm_tools_url', 'INPUT_KPM_TOOLS_URL'),
+                ('kpm_image_url', 'INPUT_KPM_IMAGE_URL'),
+                ('kpm_image_sha256', 'INPUT_KPM_IMAGE_SHA256'),
+                ('kpm_expected_versions', 'INPUT_KPM_EXPECTED_VERSIONS'),
+            ]:
+                self.assertIn(f'      {input_name}:', workflow, f'{name} missing {input_name}')
+                self.assertIn(f'{env_name}: ${{{{ inputs.{input_name} }}}}', workflow, f'{name} missing {env_name}')
 
 
 if __name__ == '__main__':

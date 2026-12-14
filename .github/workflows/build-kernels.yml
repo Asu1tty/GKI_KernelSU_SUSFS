@@ -13,14 +13,20 @@ on:
         options:
           - Stable(标准)
           - Dev(开发)
+          - Custom(自定义)
         default: Stable(标准)
+      kernelsu_branch:
+        description: '自定义 SukiSU 分支 / tag / commit（仅 Custom 时使用，留空回退 builtin-new）'
+        required: false
+        type: string
+        default: ''
       kernelsu_commit:
-        description: 'SukiSU commit（41150 使用已验证的 builtin 内核提交）'
+        description: 'SukiSU commit（41150 使用已验证的 builtin 内核提交；优先级最高）'
         required: false
         type: string
         default: '1cfa57340590971cba7521ed536da8ebbedc5f0a'
       susfs_commit:
-        description: '覆盖所有系列的 SUSFS commit；默认留空，使用各系列固定提交'
+        description: '覆盖所有系列的 SUSFS commit；默认留空，使用各系列固定提交（6.18 使用内置移植）'
         required: false
         type: string
         default: ''
@@ -40,7 +46,32 @@ on:
         type: boolean
         default: false
       use_kpm:
-        description: '启用 KPM（6.6 暂不支持，自动关闭）'
+        description: '启用 KPM（仅 5.10/5.15/6.1 4K 生效，6.6/6.12/6.18 与 16K 自动关闭）'
+        required: true
+        type: boolean
+        default: true
+      kpm_tools_url:
+        description: 'KPM 工具 (kptools-linux) 来源，支持 https:// URL 或本地绝对路径 (可选)'
+        required: false
+        type: string
+        default: ''
+      kpm_image_url:
+        description: 'KPM payload (kpimg) 来源，支持 https:// URL 或本地绝对路径 (可选)'
+        required: false
+        type: string
+        default: ''
+      kpm_image_sha256:
+        description: 'KPM payload (kpimg) 期望 SHA-256 摘要 (可选)'
+        required: false
+        type: string
+        default: ''
+      kpm_expected_versions:
+        description: 'KPM payload 允许版本列表，逗号分隔 (可选，默认 e00)'
+        required: false
+        type: string
+        default: ''
+      use_susfs:
+        description: '启用 SUSFS（关闭后不打 SUSFS 补丁，改用 branch link 钩子）'
         required: true
         type: boolean
         default: true
@@ -51,6 +82,11 @@ on:
         default: true
       BBG:
         description: '启用 Baseband-guard'
+        required: true
+        type: boolean
+        default: false
+      set_defbbr:
+        description: '设置 BBR 为默认拥塞算法'
         required: true
         type: boolean
         default: false
@@ -83,7 +119,7 @@ jobs:
         run: python3 .github/workflows/scripts/matrix_generator.py
 
   build:
-    name: ${{ matrix.config.android }}-${{ matrix.config.kernel }}.${{ matrix.config.sub_level }}
+    name: ${{ matrix.config.android }}-${{ matrix.config.kernel }}.${{ matrix.config.label }}
     needs: prepare
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -93,7 +129,7 @@ jobs:
       matrix:
         config: ${{ fromJson(needs.prepare.outputs.build_matrix) }}
     env:
-      CONFIG_NAME: ${{ matrix.config.android }}-${{ matrix.config.kernel }}-${{ matrix.config.sub_level }}
+      CONFIG_NAME: ${{ matrix.config.config_name }}
     steps:
       - name: Maximize build space
         uses: AdityaGarg8/remove-unwanted-software@v5
@@ -103,7 +139,7 @@ jobs:
           remove-haskell: 'true'
           remove-codeql: 'true'
           remove-docker-images: 'true'
-          remove-large-packages: 'false'
+          remove-large-packages: 'true'
           remove-swapfile: 'true'
           verbose: 'false'
 
@@ -113,6 +149,7 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
 
       - name: Install dependencies
+        timeout-minutes: 15
         run: |
           sudo apt-get update
           sudo apt-get install -y ccache python3 git curl wget zip unzip xz-utils openssl pixz lz4
@@ -145,34 +182,31 @@ jobs:
 
       - name: Build kernel
         env:
-          ANDROID: ${{ matrix.config.android }}
-          KERNEL: ${{ matrix.config.kernel }}
+          ANDROID_VERSION: ${{ matrix.config.android }}
+          KERNEL_VERSION: ${{ matrix.config.kernel }}
           SUB_LEVEL: ${{ matrix.config.sub_level }}
-          OS_PATCH: ${{ matrix.config.os_patch }}
+          OS_PATCH_LEVEL: ${{ matrix.config.os_patch }}
           REVISION: ${{ matrix.config.revision }}
+          PAGE_SIZE: ${{ matrix.config.page_size }}
           KSU_VERSION: ${{ inputs.kernelsu_version }}
+          KSU_BRANCH: ${{ inputs.kernelsu_branch }}
           KSU_COMMIT: ${{ inputs.kernelsu_commit }}
           SUSFS_COMMIT: ${{ inputs.susfs_commit || matrix.config.susfs_commit }}
           KSU_VERSION_CODE: ${{ inputs.ksu_version_code }}
           CUSTOM_VERSION: ${{ inputs.custom_version }}
           USE_ZRAM: ${{ inputs.use_zram }}
           USE_KPM: ${{ inputs.use_kpm }}
+          INPUT_KPM_TOOLS_URL: ${{ inputs.kpm_tools_url }}
+          INPUT_KPM_IMAGE_URL: ${{ inputs.kpm_image_url }}
+          INPUT_KPM_IMAGE_SHA256: ${{ inputs.kpm_image_sha256 }}
+          INPUT_KPM_EXPECTED_VERSIONS: ${{ inputs.kpm_expected_versions }}
+          USE_SUSFS: ${{ inputs.use_susfs }}
           USE_AVC_LOG_SPOOF: ${{ inputs.use_avc_log_spoof }}
           USE_BBG: ${{ inputs.BBG }}
-        run: |
-          args=(--android "$ANDROID" --kernel "$KERNEL" --sub-level "$SUB_LEVEL"
-                --os-patch "$OS_PATCH" --ksu-version "$KSU_VERSION" --no-release
-                --output-json "$GITHUB_WORKSPACE/build-result.json")
-          if [ -n "$REVISION" ]; then args+=(--revision "$REVISION"); fi
-          if [ -n "$KSU_COMMIT" ]; then args+=(--ksu-commit "$KSU_COMMIT"); fi
-          if [ -n "$SUSFS_COMMIT" ]; then args+=(--susfs-commit "$SUSFS_COMMIT"); fi
-          if [ -n "$KSU_VERSION_CODE" ]; then args+=(--ksu-version-code "$KSU_VERSION_CODE"); fi
-          if [ -n "$CUSTOM_VERSION" ]; then args+=(--custom-version "$CUSTOM_VERSION"); fi
-          if [ "$USE_ZRAM" = true ]; then args+=(--zram); fi
-          if [ "$USE_BBG" = true ]; then args+=(--bbg); fi
-          if [ "$USE_KPM" = false ] || [ "$KERNEL" = 6.6 ]; then args+=(--no-kpm); fi
-          if [ "$USE_AVC_LOG_SPOOF" = false ]; then args+=(--no-avc-log-spoof); fi
-          python3 .github/workflows/scripts/build.py "${args[@]}"
+          SET_DEF_BBR: ${{ inputs.set_defbbr }}
+          MAKE_RELEASE: 'false'
+          OUTPUT_JSON: ${{ github.workspace }}/build-result.json
+        run: python3 .github/workflows/scripts/build.py --from-env
 
       - name: Prepare artifacts
         run: |
@@ -259,13 +293,15 @@ jobs:
           cd release-files
           for checksums in SHA256SUMS-*.txt; do sha256sum -c "$checksums"; done
       - name: Create release
-        uses: softprops/action-gh-release@v3
-        with:
-          tag_name: ${{ needs.prepare.outputs.release_tag }}
-          target_commitish: ${{ github.sha }}
-          name: GKI full matrix ${{ needs.prepare.outputs.release_tag }}
-          files: release-files/*
-          body_path: summary/RELEASE_BODY.md
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 .github/workflows/scripts/upload_release.py \
+            --tag "${{ needs.prepare.outputs.release_tag }}" \
+            --repo "${{ github.repository }}" \
+            --title "GKI full matrix ${{ needs.prepare.outputs.release_tag }}" \
+            --dir release-files \
+            --notes-file summary/RELEASE_BODY.md
       - name: Send Telegram notification
         if: ${{ inputs.send_telegram }}
         env:
@@ -276,5 +312,8 @@ jobs:
           SUCCESS: ${{ needs.summary.outputs.success }}
         run: |
           python3 .github/workflows/scripts/telegram_notify.py release \
-            "$RELEASE_TAG" "https://github.com/${GITHUB_REPOSITORY}/releases/tag/${RELEASE_TAG}" \
-            summary/RELEASE_BODY.md "" "" "$SUCCESS" "0"
+            --tag "$RELEASE_TAG" \
+            --url "https://github.com/${GITHUB_REPOSITORY}/releases/tag/${RELEASE_TAG}" \
+            --notes-file summary/RELEASE_BODY.md \
+            --success "${SUCCESS:-0}" \
+            --failed "0"

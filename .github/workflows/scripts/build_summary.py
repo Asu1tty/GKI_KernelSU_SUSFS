@@ -8,6 +8,19 @@ import sys
 import zipfile
 
 
+def _config_name(cfg: dict) -> str:
+    if cfg.get("config_name"):
+        return cfg["config_name"]
+    if cfg.get("label"):
+        return f"{cfg['android']}-{cfg['kernel']}-{cfg['label']}"
+    android = cfg.get("android_version") or cfg.get("android")
+    kernel = cfg.get("kernel_version") or cfg.get("kernel")
+    sub = cfg.get("sub_level")
+    page_size = cfg.get("page_size", "4k")
+    suffix = "-16k" if page_size == "16k" else ""
+    return f"{android}-{kernel}-{sub}{suffix}"
+
+
 def collect(result_file: Path, output_dir: Path):
     result = json.loads(result_file.read_text())
     if result.get("total") != 1 or result.get("success") != 1:
@@ -26,22 +39,31 @@ def collect(result_file: Path, output_dir: Path):
     for source in artifacts:
         shutil.copy2(source, output_dir / source.name)
     config = result["results"][0]["config"]
-    name = f"{config['android_version']}-{config['kernel_version']}-{config['sub_level']}"
-    shutil.copy2(result_file, output_dir / f"build-info-{name}.json")
+    name = _config_name(config)
+    info_dest = output_dir / f"build-info-{name}.json"
+    if not info_dest.exists():
+        shutil.copy2(result_file, info_dest)
+    else:
+        shutil.copy2(result_file, output_dir / f"build-result-{name}.json")
 
 
 def summarize(results_dir: Path, output: Path, matrix: list, inputs: dict):
     counts = {"success": 0, "failure": 0, "cancelled": 0, "missing": 0}
-    lines = ["# GKI full matrix build", "",
-             f"SukiSU commit: `{inputs.get('kernelsu_commit') or 'builtin HEAD'}`",
-             f"Manager version code: `{inputs.get('ksu_version_code') or 'automatic'}`", "",
-             "KPM is disabled for 6.6; other versions follow the use_kpm input.",
-             "AVC log spoofing follows the use_avc_log_spoof input and is enabled by default.",
-             "Build success does not establish device boot compatibility.", "",
-             "| Configuration | OS patch | SUSFS commit | Result |",
-             "| --- | --- | --- | --- |"]
+    lines = [
+        "# GKI full matrix build",
+        "",
+        f"SukiSU commit: `{inputs.get('kernelsu_commit') or inputs.get('kernelsu_branch') or 'default'}`",
+        f"Manager version code: `{inputs.get('ksu_version_code') or 'automatic'}`",
+        "",
+        "KPM applies to 5.10/5.15/6.1 (4k); 6.6/6.12/6.18 and 16k automatically disable KPM.",
+        "AVC log spoofing follows use_avc_log_spoof (requires use_susfs) and is enabled by default.",
+        "Build success does not establish device boot compatibility.",
+        "",
+        "| Configuration | OS patch | Page size | SUSFS commit | Result |",
+        "| --- | --- | --- | --- | --- |",
+    ]
     for cfg in matrix:
-        name = f"{cfg['android']}-{cfg['kernel']}-{cfg['sub_level']}"
+        name = _config_name(cfg)
         status_file = results_dir / f"{name}.status"
         status = "missing"
         if status_file.exists():
@@ -50,13 +72,28 @@ def summarize(results_dir: Path, output: Path, matrix: list, inputs: dict):
             if record.startswith(prefix) and record[len(prefix):] in counts:
                 status = record[len(prefix):]
         counts[status] += 1
-        commit = inputs.get("susfs_commit") or cfg["susfs_commit"]
-        lines.append(f"| {name} | {cfg['os_patch']} | `{commit}` | {status} |")
+        page_size = cfg.get("page_size", "4k")
+        if inputs.get("use_susfs") in (False, "false"):
+            commit = "disabled"
+        elif cfg.get("kernel") == "6.18":
+            commit = "bundled-6.18"
+        else:
+            commit = inputs.get("susfs_commit") or cfg.get("susfs_commit") or "HEAD"
+        lines.append(f"| {name} | {cfg['os_patch']} | {page_size} | `{commit}` | {status} |")
     failed = len(matrix) - counts["success"]
-    lines.extend(["", f"Total: {len(matrix)}; success: {counts['success']}; "
-                  f"failure: {counts['failure']}; cancelled: {counts['cancelled']}; "
-                  f"missing: {counts['missing']}", "", "## Inputs", "",
-                  "```json", json.dumps(inputs, indent=2, ensure_ascii=False), "```", ""])
+    lines.extend([
+        "",
+        f"Total: {len(matrix)}; success: {counts['success']}; "
+        f"failure: {counts['failure']}; cancelled: {counts['cancelled']}; "
+        f"missing: {counts['missing']}",
+        "",
+        "## Inputs",
+        "",
+        "```json",
+        json.dumps(inputs, indent=2, ensure_ascii=False),
+        "```",
+        "",
+    ])
     body = "\n".join(lines)
     output.write_text(body)
     if os.environ.get("GITHUB_STEP_SUMMARY"):
@@ -73,8 +110,11 @@ if __name__ == "__main__":
     if sys.argv[1] == "collect":
         collect(Path(sys.argv[2]), Path(sys.argv[3]))
     elif sys.argv[1] == "summarize":
-        summarize(Path(sys.argv[2]), Path(sys.argv[3]),
-                  json.loads(os.environ["BUILD_MATRIX"]),
-                  json.loads(os.environ["BUILD_INPUTS"]))
+        summarize(
+            Path(sys.argv[2]),
+            Path(sys.argv[3]),
+            json.loads(os.environ["BUILD_MATRIX"]),
+            json.loads(os.environ["BUILD_INPUTS"]),
+        )
     else:
         raise SystemExit("Expected collect or summarize")

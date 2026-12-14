@@ -16,6 +16,8 @@ on:
           - android13
           - android14
           - android15
+          - android16
+          - android17
         default: android13
       kernel_version:
         description: 'Kernel 版本'
@@ -26,22 +28,32 @@ on:
           - "5.15"
           - "6.1"
           - "6.6"
-        default: "5.15"
+          - "6.12"
+          - "6.18"
+        default: "5.10"
       sub_level:
         description: 'Sub Level 版本'
         required: true
         type: string
-        default: '124'
+        default: '198'
       os_patch_level:
         description: 'OS Patch Level'
         required: true
         type: string
-        default: '2025-02'
+        default: '2024-01'
       revision:
         description: 'Android 12 Revision (可选)'
         required: false
         type: string
         default: ''
+      page_size:
+        description: 'Page Size (16k 仅支持 6.1/6.6/6.12/6.18，自动跳过 KPM)'
+        required: true
+        type: choice
+        options:
+          - "4k"
+          - "16k"
+        default: "4k"
       kernelsu_version:
         description: 'SukiSU 版本'
         required: true
@@ -49,14 +61,20 @@ on:
         options:
           - Stable(标准)
           - Dev(开发)
+          - Custom(自定义)
         default: Stable(标准)
+      kernelsu_branch:
+        description: '自定义 SukiSU 分支 / tag / commit（仅 Custom 时使用）'
+        required: false
+        type: string
+        default: ''
       kernelsu_commit:
         description: '指定 KernelSU commit hash (可选)'
         required: false
         type: string
         default: '1cfa57340590971cba7521ed536da8ebbedc5f0a'
       susfs_commit:
-        description: '指定 SUSFS commit hash（留空时按内核系列使用固定 v2.2.0 提交）'
+        description: '指定 SUSFS commit hash（留空时按内核系列使用固定提交；6.18 使用内置移植）'
         required: false
         type: string
         default: ''
@@ -76,30 +94,35 @@ on:
         type: boolean
         default: false
       use_kpm:
-        description: '启用 KPM'
+        description: '启用 KPM（仅 5.10/5.15/6.1 4K 生效，6.6/6.12/6.18 与 16K 自动关闭）'
         required: true
         type: boolean
         default: true
       kpm_tools_url:
-        description: 'KPM 工具 (kptools-linux) 来源，支持 https:// URL 或本地绝对路径 (可选；留空时读取环境变量 KPM_TOOLS_URL，再回退默认固定 URL)'
+        description: 'KPM 工具 (kptools-linux) 来源，支持 https:// URL 或本地绝对路径 (可选)'
         required: false
         type: string
         default: ''
       kpm_image_url:
-        description: 'KPM payload (kpimg) 来源，支持 https:// URL 或本地绝对路径 (可选；留空时读取环境变量 KPM_IMAGE_URL，再回退默认固定 URL)'
+        description: 'KPM payload (kpimg) 来源，支持 https:// URL 或本地绝对路径 (可选)'
         required: false
         type: string
         default: ''
       kpm_image_sha256:
-        description: 'KPM payload (kpimg) 期望 SHA-256 摘要 (可选；留空时读取环境变量 KPM_IMAGE_SHA256，均未设置时打印实际摘要并继续)'
+        description: 'KPM payload (kpimg) 期望 SHA-256 摘要 (可选)'
         required: false
         type: string
         default: ''
       kpm_expected_versions:
-        description: 'KPM payload 允许版本列表，逗号分隔 (可选；留空时读取环境变量 KPM_EXPECTED_VERSIONS，默认 e00)'
+        description: 'KPM payload 允许版本列表，逗号分隔 (可选，默认 e00)'
         required: false
         type: string
         default: ''
+      use_susfs:
+        description: '启用 SUSFS（关闭后改用 branch link 钩子）'
+        required: true
+        type: boolean
+        default: true
       avc_log_spoof:
         description: '启用 AVC log spoofing'
         required: true
@@ -124,12 +147,12 @@ on:
         description: '创建 GitHub Release'
         required: true
         type: boolean
-        default: true
+        default: false
       send_telegram:
         description: '发送 Telegram 通知'
         required: true
         type: boolean
-        default: true
+        default: false
 
 env:
   PYTHON_VERSION: '3.10'
@@ -137,6 +160,9 @@ env:
 jobs:
   build:
     runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      CONFIG_NAME: ${{ inputs.android_version }}-${{ inputs.kernel_version }}-${{ inputs.sub_level }}${{ inputs.page_size == '16k' && '-16k' || '' }}
     steps:
       - name: Maximize build space
         uses: AdityaGarg8/remove-unwanted-software@v5
@@ -146,7 +172,7 @@ jobs:
           remove-haskell: 'true'
           remove-codeql: 'true'
           remove-docker-images: 'true'
-          remove-large-packages: 'false'
+          remove-large-packages: 'true'
           remove-swapfile: 'true'
           verbose: 'false'
 
@@ -162,93 +188,95 @@ jobs:
         timeout-minutes: 15
         run: |
           sudo apt-get update
-          sudo apt-get install -y ccache python3 git curl wget zip unzip lz4
+          sudo apt-get install -y ccache python3 git curl wget zip unzip xz-utils openssl pixz lz4
           pip install PyYAML
+
+      - name: Setup optional AVB signing key
+        env:
+          BOOT_SIGN_KEY: ${{ secrets.BOOT_SIGN_KEY }}
+        run: |
+          if [ -n "$BOOT_SIGN_KEY" ]; then
+            umask 077
+            printf '%s\n' "$BOOT_SIGN_KEY" > "$RUNNER_TEMP/boot-sign-key.pem"
+            echo "BOOT_SIGN_KEY_PATH=$RUNNER_TEMP/boot-sign-key.pem" >> "$GITHUB_ENV"
+          fi
 
       - name: Configure ccache
         run: |
-          mkdir -p ~/.cache/bazel
+          mkdir -p ~/.cache/bazel ~/.ccache
           ccache --version
           ccache --max-size=2G
           ccache --set-config=compression=true
-          echo "CCACHE_DIR=$HOME/.ccache" >> $GITHUB_ENV
+          echo "CCACHE_DIR=$HOME/.ccache" >> "$GITHUB_ENV"
 
       - name: Restore ccache
         uses: actions/cache@v5
         with:
           path: ~/.ccache
-          key: ${{ github.event.inputs.android_version }}-${{ github.event.inputs.kernel_version }}-${{ github.event.inputs.sub_level }}-ccache-${{ github.sha }}
+          key: ${{ env.CONFIG_NAME }}-ccache-${{ github.sha }}
           restore-keys: |
-            ${{ github.event.inputs.android_version }}-${{ github.event.inputs.kernel_version }}-${{ github.event.inputs.sub_level }}-ccache-
+            ${{ env.CONFIG_NAME }}-ccache-
 
       - name: Build kernel
         env:
-          INPUT_KPM_TOOLS_URL: ${{ github.event.inputs.kpm_tools_url }}
-          INPUT_KPM_IMAGE_URL: ${{ github.event.inputs.kpm_image_url }}
-          INPUT_KPM_IMAGE_SHA256: ${{ github.event.inputs.kpm_image_sha256 }}
-          INPUT_KPM_EXPECTED_VERSIONS: ${{ github.event.inputs.kpm_expected_versions }}
-        run: |
-          cd ./.github/workflows/scripts
-
-          ARGS="--android ${{ github.event.inputs.android_version }}"
-          ARGS="$ARGS --kernel ${{ github.event.inputs.kernel_version }}"
-          ARGS="$ARGS --sub-level ${{ github.event.inputs.sub_level }}"
-          ARGS="$ARGS --os-patch ${{ github.event.inputs.os_patch_level }}"
-          [ -n "${{ github.event.inputs.revision }}" ] && ARGS="$ARGS --revision ${{ github.event.inputs.revision }}"
-          ARGS="$ARGS --ksu-version ${{ github.event.inputs.kernelsu_version }}"
-
-          [ "${{ github.event.inputs.use_zram }}" = "true" ] && ARGS="$ARGS --zram"
-          [ "${{ github.event.inputs.use_kpm }}" = "false" ] && ARGS="$ARGS --no-kpm"
-          [ "${{ github.event.inputs.avc_log_spoof }}" = "false" ] && ARGS="$ARGS --no-avc-log-spoof"
-          [ "${{ github.event.inputs.BBG }}" = "true" ] && ARGS="$ARGS --bbg"
-          [ "${{ github.event.inputs.supp_op }}" = "true" ] && ARGS="$ARGS --op8e"
-          [ "${{ github.event.inputs.set_defbbr }}" = "true" ] && ARGS="$ARGS --bbr"
-          [ -z "${{ github.event.inputs.kernelsu_commit }}" ] || ARGS="$ARGS --ksu-commit=${{ github.event.inputs.kernelsu_commit }}"
-          [ -z "${{ github.event.inputs.susfs_commit }}" ] || ARGS="$ARGS --susfs-commit=${{ github.event.inputs.susfs_commit }}"
-          [ -z "${{ github.event.inputs.ksu_version_code }}" ] || ARGS="$ARGS --ksu-version-code=${{ github.event.inputs.ksu_version_code }}"
-          [ -z "${{ github.event.inputs.custom_version }}" ] || ARGS="$ARGS --custom-version=${{ github.event.inputs.custom_version }}"
-          [ "${{ github.event.inputs.make_release }}" = "true" ] || ARGS="$ARGS --no-release"
-
-          EXTRA_ARGS=()
-          [ -z "$INPUT_KPM_TOOLS_URL" ] || EXTRA_ARGS+=(--kpm-tools-url "$INPUT_KPM_TOOLS_URL")
-          [ -z "$INPUT_KPM_IMAGE_URL" ] || EXTRA_ARGS+=(--kpm-image-url "$INPUT_KPM_IMAGE_URL")
-          [ -z "$INPUT_KPM_IMAGE_SHA256" ] || EXTRA_ARGS+=(--kpm-image-sha256 "$INPUT_KPM_IMAGE_SHA256")
-          [ -z "$INPUT_KPM_EXPECTED_VERSIONS" ] || EXTRA_ARGS+=(--kpm-expected-versions "$INPUT_KPM_EXPECTED_VERSIONS")
-
-          python3 build.py $ARGS "${EXTRA_ARGS[@]}"
+          ANDROID_VERSION: ${{ inputs.android_version }}
+          KERNEL_VERSION: ${{ inputs.kernel_version }}
+          SUB_LEVEL: ${{ inputs.sub_level }}
+          OS_PATCH_LEVEL: ${{ inputs.os_patch_level }}
+          REVISION: ${{ inputs.revision }}
+          PAGE_SIZE: ${{ inputs.page_size }}
+          KSU_VERSION: ${{ inputs.kernelsu_version }}
+          KSU_BRANCH: ${{ inputs.kernelsu_branch }}
+          KSU_COMMIT: ${{ inputs.kernelsu_commit }}
+          SUSFS_COMMIT: ${{ inputs.susfs_commit }}
+          KSU_VERSION_CODE: ${{ inputs.ksu_version_code }}
+          CUSTOM_VERSION: ${{ inputs.custom_version }}
+          USE_ZRAM: ${{ inputs.use_zram }}
+          USE_KPM: ${{ inputs.use_kpm }}
+          INPUT_KPM_TOOLS_URL: ${{ inputs.kpm_tools_url }}
+          INPUT_KPM_IMAGE_URL: ${{ inputs.kpm_image_url }}
+          INPUT_KPM_IMAGE_SHA256: ${{ inputs.kpm_image_sha256 }}
+          INPUT_KPM_EXPECTED_VERSIONS: ${{ inputs.kpm_expected_versions }}
+          USE_SUSFS: ${{ inputs.use_susfs }}
+          USE_AVC_LOG_SPOOF: ${{ inputs.avc_log_spoof }}
+          USE_BBG: ${{ inputs.BBG }}
+          USE_OP8E: ${{ inputs.supp_op }}
+          SET_DEF_BBR: ${{ inputs.set_defbbr }}
+          MAKE_RELEASE: ${{ inputs.make_release }}
+          OUTPUT_JSON: ${{ github.workspace }}/build-result.json
+        run: python3 .github/workflows/scripts/build.py --from-env
 
       - name: Prepare artifacts
         run: |
-          mkdir -p artifacts
-          find /tmp/gki-build -name "*.zip" -type f -exec cp {} artifacts/ \;
-          find /tmp/gki-build -name "*.img" -type f -exec cp {} artifacts/ \;
+          python3 .github/workflows/scripts/build_summary.py collect build-result.json artifacts
+          (cd artifacts && sha256sum -- * > SHA256SUMS.txt)
+          cat artifacts/SHA256SUMS.txt
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: kernel-${{ github.event.inputs.android_version }}-${{ github.event.inputs.kernel_version }}-${{ github.event.inputs.sub_level }}
+          name: kernel-${{ env.CONFIG_NAME }}
           path: artifacts/*
-
-      - name: Generate checksums
-        run: |
-          echo "=== Creating checksums ==="
-          sha256sum artifacts/* > SHA256SUMS.txt
-          cat SHA256SUMS.txt
+          if-no-files-found: error
 
       - name: Send Telegram Notification
-        if: ${{ github.event.inputs.send_telegram == 'true' && success() }}
+        if: ${{ inputs.send_telegram && success() }}
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           TELEGRAM_MESSAGE_THREAD_ID: ${{ secrets.TELEGRAM_MESSAGE_THREAD_ID }}
+          SUB_LEVEL_INPUT: ${{ inputs.sub_level }}
+          OS_PATCH_INPUT: ${{ inputs.os_patch_level }}
+          KSU_REF_INPUT: ${{ inputs.kernelsu_commit || inputs.kernelsu_branch }}
         run: |
-          cd ./.github/workflows/scripts
-          python3 telegram_notify.py single \
-            "${{ github.event.inputs.android_version }}" \
-            "${{ github.event.inputs.kernel_version }}" \
-            "${{ github.event.inputs.sub_level }}" \
-            "${{ github.event.inputs.os_patch_level }}" \
-            "${{ github.event.inputs.kernelsu_version }}" \
-            "${{ github.event.inputs.use_zram }}" \
-            "${{ github.event.inputs.use_kpm }}" \
-            "../../SHA256SUMS.txt"
+          python3 .github/workflows/scripts/telegram_notify.py single \
+            --android "${{ inputs.android_version }}" \
+            --kernel "${{ inputs.kernel_version }}" \
+            --sub-level "$SUB_LEVEL_INPUT" \
+            --os-patch "$OS_PATCH_INPUT" \
+            --ksu-version "${{ inputs.kernelsu_version }}" \
+            --ksu-ref "$KSU_REF_INPUT" \
+            --zram "${{ inputs.use_zram }}" \
+            --kpm "${{ inputs.use_kpm }}" \
+            --page-size "${{ inputs.page_size }}" \
+            --hashes "$GITHUB_WORKSPACE/artifacts/SHA256SUMS.txt"
