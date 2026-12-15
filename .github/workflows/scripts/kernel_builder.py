@@ -1362,7 +1362,9 @@ CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y
                     continue
                 seen.add(key)
                 content = self._read(path)
-                if new in content or old not in content:
+                if old not in content:
+                    continue
+                if old in new and new in content:
                     continue
                 self._write(path, content.replace(old, new))
                 logger.info("KernelSU 兼容: %s (%s)", desc, path)

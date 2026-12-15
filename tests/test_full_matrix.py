@@ -627,6 +627,10 @@ class FullMatrixTests(unittest.TestCase):
                 '\t\t\treturn 0;\n'
             )
             (kdir / 'manager/pkg_observer.c').write_text(
+                '#if defined(CONFIG_KSU_SUSFS_SUS_PATH) && defined(CMD_SUSFS_SET_SUS_PATH_UID_FILTER)\n'
+                '\t// Renew the sus path uid bitmap filter after packages.list changed\n'
+                '\tsusfs_parse_sus_path_app_strings();\n'
+                '#endif\n'
                 '#if defined(CONFIG_KSU_SUSFS_SUS_PATH) \n'
                 '\t// Renew the sus path uid bitmap filter after packages.list changed\n'
                 '\tsusfs_parse_sus_path_app_strings();\n'
@@ -649,7 +653,7 @@ class FullMatrixTests(unittest.TestCase):
             sc_text = (kdir / 'supercall/supercall.c').read_text()
             self.assertEqual(1, sc_text.count('#ifdef CMD_SUSFS_SET_SUS_PATH_UID_FILTER'))
             pkg_text = (kdir / 'manager/pkg_observer.c').read_text()
-            self.assertEqual(1, pkg_text.count('defined(CONFIG_KSU_SUSFS_SUS_PATH) && defined(CMD_SUSFS_SET_SUS_PATH_UID_FILTER)'))
+            self.assertEqual(2, pkg_text.count('defined(CONFIG_KSU_SUSFS_SUS_PATH) && defined(CMD_SUSFS_SET_SUS_PATH_UID_FILTER)'))
 
             # 6.18 must strip -g0 in kbuild-config/cflags.mk
             cfg618 = BuildConfig('android17', '6.18', '32', '2026-09')
