@@ -38,7 +38,11 @@ from config import (
     BuildConfig,
     normalize_kpm_version,
 )
-from patch_compat import adapt_namespace_context
+from patch_compat import (
+    adapt_memory_ptshare_gup,
+    adapt_namespace_context,
+    adapt_stat_vfs_getattr_error_check,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -1233,6 +1237,20 @@ CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y
                 "CFLAGS_ksu.o += -g -fno-unwind-tables",
                 "去掉 -g0，gendwarfksyms 需要 DWARF 调试信息",
             ),
+            (
+                "hook/lsm_hook.c",
+                '#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 11, 0)\n'
+                '    security_add_hooks(ksu_hooks, ARRAY_SIZE(ksu_hooks), "ksu");',
+                '#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 8, 0)\n'
+                '    static const struct lsm_id ksu_lsmid = {\n'
+                '        .name = "ksu",\n'
+                '        .id = 912,\n'
+                '    };\n'
+                '    security_add_hooks(ksu_hooks, ARRAY_SIZE(ksu_hooks), &ksu_lsmid);\n'
+                '#elif LINUX_VERSION_CODE >= KERNEL_VERSION(4, 11, 0)\n'
+                '    security_add_hooks(ksu_hooks, ARRAY_SIZE(ksu_hooks), "ksu");',
+                "适配 Linux 6.8+ security_add_hooks(const struct lsm_id *)",
+            ),
         )
 
         seen = set()
@@ -1331,15 +1349,19 @@ CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y
             "susfs_restore_context.py", patch_name, str(common_dir), cwd=common_dir
         )
 
-        # 兜底 namespace 上下文适配
-        namespace_source = common_dir / "fs/namespace.c"
-        if namespace_source.is_file():
+        # 兜底上下文适配（namespace.c / stat.c LTS / memory.c 6.18-lts）
+        for rel_src, adapter, desc in (
+            ("fs/namespace.c", adapt_namespace_context, "namespace 补丁"),
+            ("fs/stat.c", adapt_stat_vfs_getattr_error_check, "fs/stat.c vfs_getattr 错误处理上下文"),
+            ("mm/memory.c", adapt_memory_ptshare_gup, "mm/memory.c ptshare_get_user_page_vma_remote"),
+        ):
+            src_path = common_dir / rel_src
+            if not src_path.is_file():
+                continue
             original = patch_file.read_text(encoding="utf-8", errors="replace")
-            adapted = adapt_namespace_context(
-                original, namespace_source.read_text(encoding="utf-8", errors="replace")
-            )
+            adapted = adapter(original, src_path.read_text(encoding="utf-8", errors="replace"))
             if adapted != original:
-                logger.info("适配 SUSFS namespace 补丁：保留全部功能改动")
+                logger.info("适配 SUSFS %s：保留全部功能改动", desc)
                 patch_file.write_text(adapted, encoding="utf-8")
 
         if version == "android16-6.12" and sub_level < 92:

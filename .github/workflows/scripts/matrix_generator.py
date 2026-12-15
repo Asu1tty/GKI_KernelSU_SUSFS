@@ -20,8 +20,26 @@ def write_output(name: str, value: str) -> None:
         f.write(f"{name}={value}\n")
 
 
+def filter_build_matrix(builds: list, only_configs: str = "") -> list:
+    raw = (only_configs or "").strip()
+    if not raw:
+        return builds
+    wanted = [item.strip() for item in raw.split(",") if item.strip()]
+    if not wanted:
+        return builds
+    available = {b["config_name"] for b in builds}
+    unknown = [name for name in wanted if name not in available]
+    if unknown:
+        raise ValueError(f"未知的 config_name: {', '.join(unknown)}")
+    wanted_set = set(wanted)
+    return [b for b in builds if b["config_name"] in wanted_set]
+
+
 def save_matrix_output() -> int:
-    builds = generate_build_matrix()
+    builds = filter_build_matrix(
+        generate_build_matrix(),
+        os.environ.get("ONLY_CONFIGS", ""),
+    )
     classified = generate_classified_matrix()
     # 每次运行使用独立 tag，避免覆盖旧产物
     release_tag = f"gki-{os.environ.get('GITHUB_RUN_ID', 'local')}-{os.environ.get('GITHUB_RUN_ATTEMPT', '1')}"

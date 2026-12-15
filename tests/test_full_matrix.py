@@ -18,7 +18,11 @@ import build_summary
 import matrix_generator
 from config import BuildConfig
 from kernel_builder import KernelBuilder
-from patch_compat import adapt_namespace_context
+from patch_compat import (
+    adapt_memory_ptshare_gup,
+    adapt_namespace_context,
+    adapt_stat_vfs_getattr_error_check,
+)
 
 
 class FullMatrixTests(unittest.TestCase):
@@ -377,6 +381,103 @@ class FullMatrixTests(unittest.TestCase):
             ]:
                 self.assertIn(f'      {input_name}:', workflow, f'{name} missing {input_name}')
                 self.assertIn(f'{env_name}: ${{{{ inputs.{input_name} }}}}', workflow, f'{name} missing {env_name}')
+
+    def test_avc_log_spoof_init_is_marked_init(self):
+        src = (
+            Path(__file__).resolve().parents[1]
+            / '.github/workflows/patches/avc_log_spoofing/avc_log_spoof.c'
+        ).read_text()
+        self.assertIn('#include <linux/init.h>', src)
+        self.assertEqual(2, src.count('void __init ksu_avc_log_spoof_init(void)'))
+        self.assertNotIn('\nvoid ksu_avc_log_spoof_init(void)', src)
+
+    def test_lsm_hook_6_8_compat_is_idempotent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = BuildConfig('android16', '6.12', '92', '2026-09')
+            builder = KernelBuilder(cfg, tmp)
+            lsm_hook = builder.work_dir / 'KernelSU/kernel/hook/lsm_hook.c'
+            lsm_hook.parent.mkdir(parents=True)
+            lsm_hook.write_text(
+                'void __init ksu_lsm_hook_init(void)\n'
+                '{\n'
+                '#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 11, 0)\n'
+                '    security_add_hooks(ksu_hooks, ARRAY_SIZE(ksu_hooks), "ksu");\n'
+                '#else\n'
+                '    security_add_hooks(ksu_hooks, ARRAY_SIZE(ksu_hooks));\n'
+                '#endif\n'
+                '}\n'
+            )
+            builder._fix_kernelsu_newer_kernels()
+            builder._fix_kernelsu_newer_kernels()
+            patched = lsm_hook.read_text()
+            self.assertEqual(1, patched.count('static const struct lsm_id ksu_lsmid'))
+            self.assertIn('security_add_hooks(ksu_hooks, ARRAY_SIZE(ksu_hooks), &ksu_lsmid);', patched)
+
+    def test_stat_and_memory_lts_patch_adaptations(self):
+        stat_src = (
+            '\terror = vfs_getattr(&path, stat, request_mask, flags);\n'
+            '\tif (error)\n'
+            '\t\tgoto out_path;\n'
+            '\tstat->mnt_id = real_mount(path.mnt)->mnt_id;\n'
+            '\tstat->result_mask |= STATX_MNT_ID;\n'
+        )
+        stat_diff = (
+            'diff --git a/fs/stat.c b/fs/stat.c\n'
+            '--- a/fs/stat.c\n+++ b/fs/stat.c\n'
+            '@@ -1,3 +1,6 @@\n'
+            ' \terror = vfs_getattr(&path, stat, request_mask, flags);\n'
+            '+#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT\n'
+            '+\t/* susfs hook */\n'
+            '+#endif\n'
+            ' \tstat->mnt_id = real_mount(path.mnt)->mnt_id;\n'
+            ' \tstat->result_mask |= STATX_MNT_ID;\n'
+        )
+        adapted_stat = adapt_stat_vfs_getattr_error_check(stat_diff, stat_src)
+        self.assertEqual(adapted_stat, adapt_stat_vfs_getattr_error_check(adapted_stat, stat_src))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'fs').mkdir()
+            (root / 'fs/stat.c').write_text(stat_src)
+            subprocess.run(['patch', '--batch', '-F0', '-p1'], cwd=root,
+                           input=adapted_stat, text=True, capture_output=True, check=True)
+            result = (root / 'fs/stat.c').read_text()
+            self.assertIn('goto out_path;', result)
+            self.assertIn('/* susfs hook */', result)
+
+        mem_src = (
+            '\tstruct vm_area_struct *vma = NULL;\n'
+            '\tstruct page *page = ptshare_get_user_page_vma_remote(mm, addr,\n'
+            '\t\t\t\t\tgup_flags, &vma);\n'
+        )
+        mem_diff = (
+            'diff --git a/mm/memory.c b/mm/memory.c\n'
+            '--- a/mm/memory.c\n+++ b/mm/memory.c\n'
+            '@@ -1,3 +1,8 @@\n'
+            ' \tstruct vm_area_struct *vma = NULL;\n'
+            '+#ifdef CONFIG_KSU_SUSFS_SUS_MAP\n'
+            '+\tstruct page *page = get_user_page_vma_remote(mm, addr,\n'
+            '+\t\t\t\t\tgup_flags, &vma);\n'
+            '+#else\n'
+            ' \tstruct page *page = get_user_page_vma_remote(mm, addr,\n'
+            ' \t\t\t\t\tgup_flags, &vma);\n'
+            '+#endif\n'
+        )
+        adapted_mem = adapt_memory_ptshare_gup(mem_diff, mem_src)
+        self.assertEqual(adapted_mem, adapt_memory_ptshare_gup(adapted_mem, mem_src))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'mm').mkdir()
+            (root / 'mm/memory.c').write_text(mem_src)
+            subprocess.run(['patch', '--batch', '-F0', '-p1'], cwd=root,
+                           input=adapted_mem, text=True, capture_output=True, check=True)
+            self.assertIn('ptshare_get_user_page_vma_remote(', (root / 'mm/memory.c').read_text())
+
+    def test_only_configs_filter(self):
+        builds = matrix_generator.generate_build_matrix()
+        subset = matrix_generator.filter_build_matrix(builds, 'android13-5.10-198, android16-6.12-92-16k')
+        self.assertEqual(['android13-5.10-198', 'android16-6.12-92-16k'], [b['config_name'] for b in subset])
+        with self.assertRaises(ValueError):
+            matrix_generator.filter_build_matrix(builds, 'android99-9.9-1')
 
 
 if __name__ == '__main__':

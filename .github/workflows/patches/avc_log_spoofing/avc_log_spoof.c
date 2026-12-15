@@ -4,6 +4,7 @@
  * SukiSU-Ultra v4.3.0-r2 (feature id 10003). The SukiSU builtin branch keeps
  * SUSFS inline, so the SUSFS implementation is the single source of truth.
  */
+#include <linux/init.h>
 #include <linux/jump_label.h>
 #include <linux/types.h>
 
@@ -40,7 +41,7 @@ static const struct ksu_feature_handler avc_log_spoof_handler = {
     .set_handler = avc_log_spoof_feature_set,
 };
 
-void ksu_avc_log_spoof_init(void)
+void __init ksu_avc_log_spoof_init(void)
 {
     /*
      * The r2 manager treats this feature as enabled by default. Enable the
@@ -54,7 +55,7 @@ void ksu_avc_log_spoof_init(void)
         pr_info("avc_log_spoof: enabled by default\n");
 }
 #else
-void ksu_avc_log_spoof_init(void)
+void __init ksu_avc_log_spoof_init(void)
 {
     pr_warn("avc_log_spoof: disabled because CONFIG_KSU_SUSFS is not set\n");
 }

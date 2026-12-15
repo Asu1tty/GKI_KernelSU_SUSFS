@@ -100,6 +100,11 @@ on:
         required: true
         type: boolean
         default: false
+      only_configs:
+        description: '仅构建指定 config_name（逗号分隔，留空构建全部矩阵）'
+        required: false
+        type: string
+        default: ''
 
 env:
   PYTHON_VERSION: '3.10'
@@ -116,6 +121,8 @@ jobs:
         run: python3 -m unittest discover -s tests -v
       - name: Generate build matrix
         id: generate
+        env:
+          ONLY_CONFIGS: ${{ inputs.only_configs }}
         run: python3 .github/workflows/scripts/matrix_generator.py
 
   build:
