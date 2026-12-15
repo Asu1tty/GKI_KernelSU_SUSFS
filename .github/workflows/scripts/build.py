@@ -83,6 +83,7 @@ def parse_args(argv=None) -> argparse.Namespace:
     parser.add_argument("--no-release", action="store_true")
     parser.add_argument("--custom-version", dest="custom_version", default=None)
     parser.add_argument("--revision")
+    parser.add_argument("--common-revision", dest="common_revision", default=None)
     parser.add_argument(
         "--page-size",
         choices=list(PAGE_SIZES),
@@ -142,6 +143,7 @@ def args_from_env() -> argparse.Namespace:
         no_release=not _env_bool("MAKE_RELEASE", False),
         custom_version=_env("CUSTOM_VERSION"),
         revision=_env("REVISION"),
+        common_revision=_env("COMMON_REVISION"),
         page_size=_env("PAGE_SIZE", "4k"),
         matrix=_env("BUILD_MATRIX"),
         all=_env_bool("BUILD_ALL"),
@@ -187,6 +189,7 @@ def create_build_config(args: argparse.Namespace) -> BuildConfig:
         make_release=not args.no_release,
         custom_version=args.custom_version,
         revision=args.revision,
+        common_revision=args.common_revision,
         page_size=args.page_size,
         kpm_tools_url=args.kpm_tools_url,
         kpm_image_url=args.kpm_image_url,
@@ -233,8 +236,9 @@ def list_matrix():
         print(f"\n{combo}:")
         for cfg in matrix[combo]:
             rev = f" (rev: {cfg['revision']})" if cfg.get("revision") else ""
+            common_rev = f" (common: {cfg['common_revision']})" if cfg.get("common_revision") else ""
             page = f" [{cfg['page_size']}]" if cfg.get("page_size") else ""
-            print(f"  - {cfg['sub_level']:>4} | {cfg['os_patch_level']}{rev}{page}")
+            print(f"  - {cfg['sub_level']:>4} | {cfg['os_patch_level']}{rev}{common_rev}{page}")
 
 
 def build_single(config: BuildConfig, workspace: str, dry_run: bool = False) -> BuildResult:
@@ -288,6 +292,7 @@ def build_matrix(matrix_key: str, args: argparse.Namespace, workspace: str) -> l
                 make_release=not args.no_release,
                 custom_version=args.custom_version,
                 revision=cfg_data.get("revision"),
+                common_revision=cfg_data.get("common_revision"),
                 page_size=cfg_data.get("page_size", "4k"),
                 kpm_tools_url=args.kpm_tools_url,
                 kpm_image_url=args.kpm_image_url,

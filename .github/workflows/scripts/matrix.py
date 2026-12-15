@@ -82,6 +82,8 @@ def generate_build_matrix(
             }
             if cfg.get("revision"):
                 build["revision"] = cfg["revision"]
+            if cfg.get("common_revision"):
+                build["common_revision"] = cfg["common_revision"]
             builds.append(build)
 
     builds.sort(key=lambda x: (

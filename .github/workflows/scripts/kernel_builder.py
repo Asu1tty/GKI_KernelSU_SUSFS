@@ -812,12 +812,16 @@ CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y
         return []
 
     def _pin_archived_common_branch(self, branch: str) -> str:
-        revision = self._resolve_common_revision(branch)
-        if revision is None:
-            raise RuntimeError(
-                f"kernel/common 上找不到 {branch}（deprecated/ 与 {branch}_r* 标签均不存在），"
-                "该内核版本已被上游移除"
-            )
+        explicit = (self.config.common_revision or "").strip()
+        if explicit:
+            revision = explicit
+        else:
+            revision = self._resolve_common_revision(branch)
+            if revision is None:
+                raise RuntimeError(
+                    f"kernel/common 上找不到 {branch}（deprecated/ 与 {branch}_r* 标签均不存在），"
+                    "该内核版本已被上游移除"
+                )
 
         override = self.work_dir / ".repo/local_manifests/common-revision.xml"
         if revision == branch:
@@ -844,7 +848,10 @@ CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y
             f"{project_xml}"
             "</manifest>\n",
         )
-        logger.info("kernel/common 使用 %s（manifest 分支 %s 已归档）", revision, branch)
+        if explicit:
+            logger.info("kernel/common 显式固定到 %s（manifest 分支 %s）", revision, branch)
+        else:
+            logger.info("kernel/common 使用 %s（manifest 分支 %s 已归档）", revision, branch)
         return revision
 
     def _apply_legacy_fixes(self, remote_branch: str = ""):

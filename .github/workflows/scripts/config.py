@@ -229,6 +229,7 @@ class BuildConfig:
     make_release: bool = True
     custom_version: Optional[str] = None
     revision: Optional[str] = None
+    common_revision: Optional[str] = None
     page_size: str = "4k"
     build_id: Optional[str] = None
     kpm_tools_url: Optional[str] = None
@@ -237,6 +238,8 @@ class BuildConfig:
     kpm_expected_versions: Optional[str] = None
 
     def __post_init__(self):
+        if isinstance(self.common_revision, str):
+            self.common_revision = self.common_revision.strip() or None
         self._validate_android_version()
         self._validate_kernel_version()
         self._validate_kernel_android_compat()
@@ -432,6 +435,7 @@ class BuildConfig:
             "make_release": self.make_release,
             "custom_version": self.custom_version,
             "revision": self.revision,
+            "common_revision": self.common_revision,
             "build_id": self.build_id,
             "kpm_tools_url": self.resolve_kpm_tools_url() if self.kpm_effective else None,
             "kpm_image_url": self.resolve_kpm_image_url() if self.kpm_effective else None,

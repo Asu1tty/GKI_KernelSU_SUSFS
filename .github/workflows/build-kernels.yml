@@ -194,6 +194,7 @@ jobs:
           SUB_LEVEL: ${{ matrix.config.sub_level }}
           OS_PATCH_LEVEL: ${{ matrix.config.os_patch }}
           REVISION: ${{ matrix.config.revision }}
+          COMMON_REVISION: ${{ matrix.config.common_revision }}
           PAGE_SIZE: ${{ matrix.config.page_size }}
           KSU_VERSION: ${{ inputs.kernelsu_version }}
           KSU_BRANCH: ${{ inputs.kernelsu_branch }}

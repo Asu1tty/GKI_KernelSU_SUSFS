@@ -146,16 +146,26 @@ class FullMatrixTests(unittest.TestCase):
 
     def test_matrix_coverage_and_pins(self):
         matrix = matrix_generator.generate_build_matrix()
-        self.assertEqual(58, len(matrix))
+        self.assertEqual(62, len(matrix))
         ids = {(c['android'], c['kernel'], c['sub_level'], c['page_size']) for c in matrix}
         self.assertEqual(len(matrix), len(ids))
         names = {c['config_name'] for c in matrix}
         self.assertEqual(len(matrix), len(names))
         self.assertIn(('android13', '5.10', '198', '4k'), ids)
+        self.assertIn(('android13', '5.10', '272', '4k'), ids)
+        self.assertIn(('android13', '5.15', '223', '4k'), ids)
         self.assertIn(('android14', '6.1', '176', '16k'), ids)
+        self.assertIn(('android15', '6.6', '119', '4k'), ids)
         self.assertIn(('android15', '6.6', '143', '16k'), ids)
+        self.assertIn(('android16', '6.12', '90', '4k'), ids)
         self.assertIn(('android16', '6.12', '92', '16k'), ids)
+        self.assertIn(('android17', '6.18', '32', '4k'), ids)
         self.assertIn(('android17', '6.18', '32', '16k'), ids)
+        by_name = {c['config_name']: c for c in matrix}
+        self.assertEqual('refs/tags/android13-5.10.272_r00', by_name['android13-5.10-272']['common_revision'])
+        self.assertNotIn('common_revision', by_name['android13-5.15-223'])
+        self.assertEqual('refs/tags/android15-6.6.119_r00', by_name['android15-6.6-119']['common_revision'])
+        self.assertEqual('refs/tags/android16-6.12.90_r00', by_name['android16-6.12-90']['common_revision'])
         for cfg in matrix:
             if cfg['kernel'] == '6.18':
                 self.assertEqual('', cfg['susfs_commit'])
@@ -478,6 +488,39 @@ class FullMatrixTests(unittest.TestCase):
         self.assertEqual(['android13-5.10-198', 'android16-6.12-92-16k'], [b['config_name'] for b in subset])
         with self.assertRaises(ValueError):
             matrix_generator.filter_build_matrix(builds, 'android99-9.9-1')
+
+    def test_explicit_common_revision_overrides_manifest_and_from_env(self):
+        env = {
+            'ANDROID_VERSION': 'android15',
+            'KERNEL_VERSION': '6.6',
+            'SUB_LEVEL': '119',
+            'OS_PATCH_LEVEL': '2026-01',
+            'COMMON_REVISION': 'refs/tags/android15-6.6.119_r00',
+        }
+        with patch.dict(os.environ, env, clear=False):
+            args = build.parse_args(['--from-env', '--dry-run'])
+            cfg = build.create_build_config(args)
+        self.assertEqual('refs/tags/android15-6.6.119_r00', cfg.common_revision)
+        self.assertEqual('refs/tags/android15-6.6.119_r00', cfg.to_dict()['common_revision'])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            builder = KernelBuilder(cfg, tmp)
+            manifest = builder.work_dir / '.repo/manifests/default.xml'
+            manifest.parent.mkdir(parents=True)
+            manifest.write_text(
+                '<?xml version="1.0" encoding="UTF-8"?>\n'
+                '<manifest>\n'
+                '  <project path="common" name="kernel/common" revision="android15-6.6-2026-01">\n'
+                '    <linkfile src="." dest=".source_date_epoch_dir" />\n'
+                '  </project>\n'
+                '</manifest>\n'
+            )
+            with patch.object(builder, '_resolve_common_revision', side_effect=AssertionError('should not resolve')):
+                rev = builder._pin_archived_common_branch('android15-6.6-2026-01')
+            self.assertEqual('refs/tags/android15-6.6.119_r00', rev)
+            override = (builder.work_dir / '.repo/local_manifests/common-revision.xml').read_text()
+            self.assertIn('revision="refs/tags/android15-6.6.119_r00"', override)
+            self.assertIn('.source_date_epoch_dir', override)
 
 
 if __name__ == '__main__':
