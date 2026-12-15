@@ -69,20 +69,20 @@ on:
         type: string
         default: ''
       kernelsu_commit:
-        description: '指定 KernelSU commit hash (可选)'
+        description: '指定 SukiSU commit hash（可选，留空跟随 shirkneko/SukiSU builtin 最新提交）'
         required: false
         type: string
-        default: '1cfa57340590971cba7521ed536da8ebbedc5f0a'
+        default: ''
       susfs_commit:
         description: '指定 SUSFS commit hash（留空时按内核系列使用固定提交；6.18 使用内置移植）'
         required: false
         type: string
         default: ''
       ksu_version_code:
-        description: '钉住内核侧 SukiSU 版本号，需与管理器 APK 一致 (v4.3.0-r2 APK = 41150)'
+        description: '可选：钉住内核侧 SukiSU 版本号（留空使用 SukiSU 自动计算版本）'
         required: false
         type: string
-        default: '41150'
+        default: ''
       custom_version:
         description: '自定义版本名称 (可选)'
         required: false

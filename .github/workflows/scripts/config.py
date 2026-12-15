@@ -102,10 +102,10 @@ ANDROID_KERNEL_MAP = {
     AndroidVersion.ANDROID17: [KernelVersion.KERNEL_6_18],
 }
 
-# Stable / Dev 固定映射到 SukiSU-Ultra 的构建分支，Custom 使用用户输入的分支。
+# Stable / Dev 固定映射到 shirkneko/SukiSU 的构建分支，Custom 使用用户输入的分支。
 KSU_BRANCH_BY_VERSION = {
     KSUVersion.STABLE.value: "builtin",
-    KSUVersion.DEV.value: "builtin-new",
+    KSUVersion.DEV.value: "builtin",
 }
 KSU_CUSTOM_FALLBACK_BRANCH = KSU_BRANCH_BY_VERSION[KSUVersion.DEV.value]
 
@@ -121,9 +121,9 @@ KPM_SUPPORTED_KERNELS = ("5.10", "5.15", "6.1", "6.6", "6.12", "6.18")
 # ---------------------------------------------------------------------------
 
 KSU_REPO_CONFIG = {
-    "repo_url": "https://github.com/SukiSU-Ultra/SukiSU-Ultra.git",
+    "repo_url": "https://git.zako.shirkneko.top:20004/shirkneko/SukiSU.git",
     "branch": "builtin",
-    "setup_script": "https://raw.githubusercontent.com/SukiSU-Ultra/SukiSU-Ultra/1cfa57340590971cba7521ed536da8ebbedc5f0a/kernel/setup.sh",
+    "setup_script": "https://git.zako.shirkneko.top:20004/api/v1/repos/shirkneko/SukiSU/raw/kernel/setup.sh?ref=builtin",
 }
 
 SUSFS_REPO_CONFIG = {
@@ -169,9 +169,9 @@ OP8E_PATCH_URL = "https://github.com/zzh20188/GKI_KernelSU_SUSFS/raw/refs/heads/
 
 # KPM 工具与 payload 默认配置（支持 CLI/workflow/env 覆盖，空 superkey + SHA-256 校验）
 KPM_TOOLS_VERSION = "0.14.0"
-KPM_TOOLS_URL = "https://github.com/Asu1tty/GKI_KernelSU_SUSFS/releases/download/kpimg-e00-618-20261215/kptools-linux"
-KPM_IMAGE_URL = "https://github.com/Asu1tty/GKI_KernelSU_SUSFS/releases/download/kpimg-e00-618-20261215/kpimg"
-KPM_IMAGE_SHA256 = "59fde6f10efab08f9f7d266d890b872ad4a498da0bbe44204426a0434f5f0245"
+KPM_TOOLS_URL = "https://github.com/Asu1tty/GKI_KernelSU_SUSFS/releases/download/kpimg-e00-618-20261215-r2/kptools-linux"
+KPM_IMAGE_URL = "https://github.com/Asu1tty/GKI_KernelSU_SUSFS/releases/download/kpimg-e00-618-20261215-r2/kpimg"
+KPM_IMAGE_SHA256 = "f0be5bb3871009c42dd9fdf2db13eba67a78f557436318950ef7ef7ad44efecc"
 KPM_EXPECTED_VERSIONS = "e00"
 
 KPM_TOOLS_URL_ENV = "KPM_TOOLS_URL"
@@ -288,14 +288,16 @@ class BuildConfig:
             raise ValueError(f"无效的 SukiSU 版本: {self.kernelsu_version}. 支持: {', '.join(valid)}")
 
     def _validate_susfs_ksu_compat(self):
-        # 无 SUSFS 时依赖 builtin-new 的 ARM64 branch link 钩子
+        # shirkneko/SukiSU 的 builtin 分支同时支持 SUSFS 与无 SUSFS 的 ARM64 branch link 钩子
         if (
             not self.use_susfs
             and not self.kernelsu_commit
             and self.kernelsu_version == KSUVersion.STABLE.value
+            and KSU_BRANCH_BY_VERSION[KSUVersion.STABLE.value] != KSU_BRANCH_BY_VERSION[KSUVersion.DEV.value]
         ):
             _logger.warning(
-                "未启用 SUSFS 时 Stable(builtin) 不含 branch link 钩子，已自动切换为 %s (%s)",
+                "未启用 SUSFS 时 Stable(%s) 不含 branch link 钩子，已自动切换为 %s (%s)",
+                KSU_BRANCH_BY_VERSION[KSUVersion.STABLE.value],
                 KSUVersion.DEV.value,
                 KSU_BRANCH_BY_VERSION[KSUVersion.DEV.value],
             )
@@ -305,9 +307,9 @@ class BuildConfig:
         if self.ksu_version_code in (None, ""):
             return
         if not str(self.ksu_version_code).isdigit():
-            raise ValueError(f"无效的 ksu_version_code: {self.ksu_version_code}. 需要整数，例如 41150")
-        if int(self.ksu_version_code) < 40000:
-            raise ValueError(f"无效的 ksu_version_code: {self.ksu_version_code}. 需要 >= 40000")
+            raise ValueError(f"无效的 ksu_version_code: {self.ksu_version_code}. 需要整数，例如 33000")
+        if int(self.ksu_version_code) < 30000:
+            raise ValueError(f"无效的 ksu_version_code: {self.ksu_version_code}. 需要 >= 30000")
 
     def _validate_kpm_config(self):
         if self.kpm_tools_url not in (None, ""):

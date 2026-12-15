@@ -64,16 +64,16 @@ class ReleaseGenerator:
     def _fallback_ksu_info(self) -> dict:
         info = {"version": "", "ref": "builtin", "commit": "unknown"}
         ref = self._fetch_json(
-            "https://api.github.com/repos/SukiSU-Ultra/SukiSU-Ultra/git/ref/heads/builtin"
+            "https://git.zako.shirkneko.top:20004/api/v1/repos/shirkneko/SukiSU/branches/builtin"
         )
-        if ref and isinstance(ref, dict) and "object" in ref:
-            info["commit"] = ref["object"]["sha"][:7]
+        if ref and isinstance(ref, dict) and "commit" in ref and isinstance(ref["commit"], dict):
+            info["commit"] = str(ref["commit"].get("id", ""))[:7] or "unknown"
 
         tags = self._fetch_json(
-            "https://api.github.com/repos/SukiSU-Ultra/SukiSU-Ultra/git/refs/tags"
+            "https://git.zako.shirkneko.top:20004/api/v1/repos/shirkneko/SukiSU/tags"
         )
         if tags and isinstance(tags, list) and len(tags) > 0:
-            info["version"] = tags[-1]["ref"].split("/")[-1]
+            info["version"] = str(tags[0].get("name", ""))
         return info
 
     def _build_info_summary(self) -> dict:

@@ -983,22 +983,23 @@ CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y
         logger.info("=== 添加 KernelSU (repo: %s, ref: %s) ===", repo_url, ref)
 
         ksu_dir = self.work_dir / "KernelSU"
+        git_http_flags = "-c http.version=HTTP/1.1"
         if (ksu_dir / ".git").exists():
             origin = self._git_output(["remote", "get-url", "origin"], ksu_dir)
             if origin != repo_url:
                 self._run_cmd(f"git remote set-url origin {q(repo_url)}", cwd=ksu_dir)
-            self._run_cmd("git fetch origin --tags --prune", cwd=ksu_dir, timeout=600)
+            self._run_cmd(f"git {git_http_flags} fetch origin --tags --prune", cwd=ksu_dir, timeout=600)
         else:
             if ksu_dir.exists():
                 shutil.rmtree(ksu_dir, ignore_errors=True)
-            self._run_cmd(f"git clone {q(repo_url)} {q(ksu_dir)}", cwd=self.work_dir, timeout=600)
+            self._run_cmd(f"git {git_http_flags} clone {q(repo_url)} {q(ksu_dir)}", cwd=self.work_dir, timeout=600)
 
         target = (
             self._git_output(["rev-parse", "--verify", f"origin/{ref}^{{commit}}"], ksu_dir)
             or self._git_output(["rev-parse", "--verify", f"{ref}^{{commit}}"], ksu_dir)
         )
         if not target:
-            self._run_cmd(f"git fetch origin {q(ref)}", cwd=ksu_dir, check=False, timeout=600)
+            self._run_cmd(f"git {git_http_flags} fetch origin {q(ref)}", cwd=ksu_dir, check=False, timeout=600)
             target = (
                 self._git_output(["rev-parse", "--verify", f"{ref}^{{commit}}"], ksu_dir)
                 or self._git_output(["rev-parse", "--verify", "FETCH_HEAD^{commit}"], ksu_dir)
@@ -1081,15 +1082,21 @@ CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y
             return
         target = int(self.config.ksu_version_code)
         logger.info("=== 钉住内核侧 SukiSU 版本号: %s ===", target)
-        makefile = self.work_dir / "KernelSU/kernel/Makefile"
+        version_mk = self.work_dir / "KernelSU/kernel/kbuild-config/version.mk"
+        makefile = version_mk if version_mk.exists() else (self.work_dir / "KernelSU/kernel/Makefile")
         if not makefile.exists():
-            raise RuntimeError(f"未找到 KernelSU Makefile: {makefile}，无法钉住版本号")
+            raise RuntimeError(f"未找到 KernelSU 版本配置文件: {makefile}，无法钉住版本号")
         content = self._read(makefile)
         m_base = re.search(r"^VERSION_BASE\s*:=\s*(\d+)", content, re.MULTILINE)
         m_offset = re.search(r"^VERSION_OFFSET\s*:=\s*(\d+)", content, re.MULTILINE)
         if not m_base or not m_offset:
-            raise RuntimeError("无法从 KernelSU Makefile 解析 VERSION_BASE / VERSION_OFFSET")
-        local_count = target - int(m_base.group(1)) + int(m_offset.group(1))
+            raise RuntimeError(f"无法从 {makefile} 解析 VERSION_BASE / VERSION_OFFSET")
+        base_val = int(m_base.group(1))
+        offset_val = int(m_offset.group(1))
+        if "+ $(VERSION_OFFSET)" in content:
+            local_count = target - base_val - offset_val
+        else:
+            local_count = target - base_val + offset_val
         if local_count <= 0:
             raise RuntimeError(f"版本号 {target} 换算出的 LOCAL_COUNT 非法: {local_count}")
         content, replaced = re.subn(
@@ -1099,17 +1106,44 @@ CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y
             flags=re.MULTILINE,
         )
         if replaced == 0:
-            raise RuntimeError("KernelSU Makefile 中未找到 LOCAL_COUNT，无法钉住版本号")
+            raise RuntimeError(f"{makefile} 中未找到 LOCAL_COUNT，无法钉住版本号")
         self._write(makefile, content)
-        logger.info("内核侧 SukiSU 版本号已固定为 %s (LOCAL_COUNT=%s)", target, local_count)
+        logger.info("内核侧 SukiSU 版本号已固定为 %s (LOCAL_COUNT=%s, file=%s)", target, local_count, makefile.name)
+
+    def _has_native_avc_spoof(self) -> bool:
+        return (self.work_dir / "KernelSU/kernel/feature/avc_spoof.c").is_file()
 
     def enable_avc_log_spoofing(self):
+        kernel_dir = self.work_dir / "KernelSU/kernel"
+        native_avc = kernel_dir / "feature/avc_spoof.c"
+
         if not self.config.avc_log_spoof_effective:
             logger.info("=== AVC log spoofing 已按配置关闭 ===")
+            if native_avc.is_file():
+                content = native_avc.read_text()
+                updated = content.replace(
+                    "static bool ksu_avc_spoof_enabled = true;",
+                    "static bool ksu_avc_spoof_enabled = false;",
+                    1,
+                )
+                if updated != content:
+                    native_avc.write_text(updated)
+                    logger.info("已将原生 feature/avc_spoof.c 默认开关设为关闭")
+            return
+
+        if native_avc.is_file():
+            logger.info("=== 检测到原生 AVC log spoofing (feature/avc_spoof.c, feature id 10003) ===")
+            content = native_avc.read_text()
+            updated = content.replace(
+                "static bool ksu_avc_spoof_enabled = false;",
+                "static bool ksu_avc_spoof_enabled = true;",
+                1,
+            )
+            if updated != content:
+                native_avc.write_text(updated)
             return
 
         logger.info("=== 移植 41150 管理器的 AVC log spoofing 功能 ===")
-        kernel_dir = self.work_dir / "KernelSU/kernel"
         feature_dir = kernel_dir / "feature"
         if not feature_dir.is_dir():
             raise RuntimeError(f"KernelSU builtin 源码缺少 feature 目录: {feature_dir}")
@@ -1190,20 +1224,28 @@ CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y
 
         logger.info("=== 校验 AVC log spoofing 集成 ===")
         kernel_dir = self.work_dir / "KernelSU/kernel"
-        checks = {
-            kernel_dir / "include/uapi/feature.h": "KSU_FEATURE_AVC_SPOOF = 10003",
-            kernel_dir / "policy/feature.c": '[KSU_FEATURE_AVC_SPOOF] = "avc_spoof"',
-            kernel_dir / "ksu_main.c": "ksu_avc_log_spoof_init();",
-            self.work_dir / "common/fs/susfs.c": (
-                "DEFINE_STATIC_KEY_FALSE(susfs_is_avc_log_spoofing_enabled);"
-            ),
-        }
+        if self._has_native_avc_spoof():
+            checks = {
+                kernel_dir / "include/uapi/feature.h": "KSU_FEATURE_AVC_SPOOF = 10003",
+                kernel_dir / "policy/feature.c": '[KSU_FEATURE_AVC_SPOOF] = "avc_spoof"',
+                kernel_dir / "core/unity.h": '#include "feature/avc_spoof.c"',
+                kernel_dir / "feature/avc_spoof.c": "static bool ksu_avc_spoof_enabled = true;",
+            }
+        else:
+            checks = {
+                kernel_dir / "include/uapi/feature.h": "KSU_FEATURE_AVC_SPOOF = 10003",
+                kernel_dir / "policy/feature.c": '[KSU_FEATURE_AVC_SPOOF] = "avc_spoof"',
+                kernel_dir / "ksu_main.c": "ksu_avc_log_spoof_init();",
+                self.work_dir / "common/fs/susfs.c": (
+                    "DEFINE_STATIC_KEY_FALSE(susfs_is_avc_log_spoofing_enabled);"
+                ),
+            }
         for path, marker in checks.items():
             if not path.is_file():
                 raise RuntimeError(f"AVC log spoofing 校验失败，缺少文件: {path}")
             if marker not in path.read_text():
                 raise RuntimeError(f"AVC log spoofing 校验失败，{path} 缺少: {marker}")
-        logger.info("AVC log spoofing 源码与 SUSFS 后端均已就绪")
+        logger.info("AVC log spoofing 源码与后端均已就绪")
 
     def verify_susfs_integration(self):
         if not self.config.use_susfs:
@@ -1219,47 +1261,89 @@ CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y
         logger.info("KernelSU 源码包含 SUSFS 集成")
 
     def _fix_kernelsu_newer_kernels(self, ksu_dir: Optional[Path] = None):
-        if self.config.kernel_version not in ("6.12", "6.18"):
-            return
-
         roots = [self.work_dir / "KernelSU/kernel", self.work_dir / "common/drivers/kernelsu"]
         if ksu_dir is not None:
             roots.insert(0, ksu_dir / "kernel")
 
-        replacements = (
+        # 所有内核版本通用的 SukiSU <-> SUSFS 兼容保护（防止旧版 SUSFS 缺 CMD_SUSFS_SET_SUS_PATH_UID_FILTER）
+        replacements = [
             (
-                "feature/selinux_hide.c",
-                "static bool ksu_selinux_hide_enabled __read_mostly = true;",
-                "bool ksu_selinux_hide_enabled __read_mostly = true;",
-                "导出 ksu_selinux_hide_enabled",
+                "supercall/supercall.c",
+                "\t\tcase CMD_SUSFS_SET_SUS_PATH_UID_FILTER:\n"
+                "\t\t\tsusfs_set_sus_path_uid_filter(arg);\n"
+                "\t\t\treturn 0;\n",
+                "#ifdef CMD_SUSFS_SET_SUS_PATH_UID_FILTER\n"
+                "\t\tcase CMD_SUSFS_SET_SUS_PATH_UID_FILTER:\n"
+                "\t\t\tsusfs_set_sus_path_uid_filter(arg);\n"
+                "\t\t\treturn 0;\n"
+                "#endif\n",
+                "保护 CMD_SUSFS_SET_SUS_PATH_UID_FILTER 仅在 SUSFS 定义时编译",
             ),
             (
-                "downstream/slow_avc_audit_defs.h",
-                "static bool ksu_selinux_hide_enabled;",
-                "extern bool ksu_selinux_hide_enabled;",
-                "slow_avc_audit_defs.h 改为 extern 声明",
+                "manager/pkg_observer.c",
+                "#if defined(CONFIG_KSU_SUSFS_SUS_PATH) \n"
+                "\t// Renew the sus path uid bitmap filter after packages.list changed\n"
+                "\tsusfs_parse_sus_path_app_strings();\n",
+                "#if defined(CONFIG_KSU_SUSFS_SUS_PATH) && defined(CMD_SUSFS_SET_SUS_PATH_UID_FILTER)\n"
+                "\t// Renew the sus path uid bitmap filter after packages.list changed\n"
+                "\tsusfs_parse_sus_path_app_strings();\n",
+                "保护 pkg_observer.c 中 susfs_parse_sus_path_app_strings 调用",
             ),
             (
-                "Makefile",
-                "CFLAGS_ksu.o += -g0 -fno-unwind-tables",
-                "CFLAGS_ksu.o += -g -fno-unwind-tables",
-                "去掉 -g0，gendwarfksyms 需要 DWARF 调试信息",
+                "manager/pkg_observer.c",
+                "#if defined(CONFIG_KSU_SUSFS_SUS_PATH)\n"
+                "\t// Renew the sus path uid bitmap filter after packages.list changed\n"
+                "\tsusfs_parse_sus_path_app_strings();\n",
+                "#if defined(CONFIG_KSU_SUSFS_SUS_PATH) && defined(CMD_SUSFS_SET_SUS_PATH_UID_FILTER)\n"
+                "\t// Renew the sus path uid bitmap filter after packages.list changed\n"
+                "\tsusfs_parse_sus_path_app_strings();\n",
+                "保护 pkg_observer.c 中 susfs_parse_sus_path_app_strings 调用",
             ),
-            (
-                "hook/lsm_hook.c",
-                '#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 11, 0)\n'
-                '    security_add_hooks(ksu_hooks, ARRAY_SIZE(ksu_hooks), "ksu");',
-                '#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 8, 0)\n'
-                '    static const struct lsm_id ksu_lsmid = {\n'
-                '        .name = "ksu",\n'
-                '        .id = 912,\n'
-                '    };\n'
-                '    security_add_hooks(ksu_hooks, ARRAY_SIZE(ksu_hooks), &ksu_lsmid);\n'
-                '#elif LINUX_VERSION_CODE >= KERNEL_VERSION(4, 11, 0)\n'
-                '    security_add_hooks(ksu_hooks, ARRAY_SIZE(ksu_hooks), "ksu");',
-                "适配 Linux 6.8+ security_add_hooks(const struct lsm_id *)",
-            ),
-        )
+        ]
+
+        if self.config.kernel_version in ("6.12", "6.18"):
+            replacements.extend(
+                [
+                    (
+                        "feature/selinux_hide.c",
+                        "static bool ksu_selinux_hide_enabled __read_mostly = true;",
+                        "bool ksu_selinux_hide_enabled __read_mostly = true;",
+                        "导出 ksu_selinux_hide_enabled",
+                    ),
+                    (
+                        "downstream/slow_avc_audit_defs.h",
+                        "static bool ksu_selinux_hide_enabled;",
+                        "extern bool ksu_selinux_hide_enabled;",
+                        "slow_avc_audit_defs.h 改为 extern 声明",
+                    ),
+                    (
+                        "kbuild-config/cflags.mk",
+                        "CFLAGS_core/init.o += -g0 -fno-unwind-tables",
+                        "CFLAGS_core/init.o += -g -fno-unwind-tables",
+                        "kbuild-config/cflags.mk 去掉 -g0，gendwarfksyms 需要 DWARF 调试信息",
+                    ),
+                    (
+                        "Makefile",
+                        "CFLAGS_ksu.o += -g0 -fno-unwind-tables",
+                        "CFLAGS_ksu.o += -g -fno-unwind-tables",
+                        "Makefile 去掉 -g0，gendwarfksyms 需要 DWARF 调试信息",
+                    ),
+                    (
+                        "hook/lsm_hook.c",
+                        '#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 11, 0)\n'
+                        '    security_add_hooks(ksu_hooks, ARRAY_SIZE(ksu_hooks), "ksu");',
+                        '#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 8, 0)\n'
+                        '    static const struct lsm_id ksu_lsmid = {\n'
+                        '        .name = "ksu",\n'
+                        '        .id = 912,\n'
+                        '    };\n'
+                        '    security_add_hooks(ksu_hooks, ARRAY_SIZE(ksu_hooks), &ksu_lsmid);\n'
+                        '#elif LINUX_VERSION_CODE >= KERNEL_VERSION(4, 11, 0)\n'
+                        '    security_add_hooks(ksu_hooks, ARRAY_SIZE(ksu_hooks), "ksu");',
+                        "适配 Linux 6.8+ security_add_hooks(const struct lsm_id *)",
+                    ),
+                ]
+            )
 
         seen = set()
         for root in roots:
@@ -1270,14 +1354,15 @@ CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y
                 if not path.exists():
                     continue
                 try:
-                    key = path.resolve()
+                    resolved = path.resolve()
                 except OSError:
-                    key = path
+                    resolved = path
+                key = (resolved, old)
                 if key in seen:
                     continue
                 seen.add(key)
                 content = self._read(path)
-                if old not in content:
+                if new in content or old not in content:
                     continue
                 self._write(path, content.replace(old, new))
                 logger.info("KernelSU 兼容: %s (%s)", desc, path)
@@ -1526,14 +1611,12 @@ CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y
 
         self._append(config_file, self._kernel_config_template())
         if self.config.use_susfs:
-            sus_path = "n" if self.config.kernel_version == "6.6" else "y"
-            self._append(config_file, f"CONFIG_KSU_SUSFS_SUS_PATH={sus_path}\n")
+            self._append(config_file, "CONFIG_KSU_SUSFS_SUS_PATH=y\n")
         else:
             if not self._ksu_supports_branch_link_hook():
                 raise RuntimeError(
                     "当前 SukiSU 分支没有 CONFIG_KSU_HACK_ARM64_BRANCH_LINK，"
-                    "无法在不打 SUSFS 补丁时获得 root；请使用 Dev(builtin-new) "
-                    "或 Custom 的 builtin-new 分支"
+                    "无法在不打 SUSFS 补丁时获得 root；请使用 builtin 分支"
                 )
             logger.info("无 SUSFS 构建：使用 CONFIG_KSU_HACK_ARM64_BRANCH_LINK 钩子")
             self._append(config_file, "CONFIG_KSU_SUSFS=n\n")

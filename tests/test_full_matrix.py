@@ -598,6 +598,72 @@ class FullMatrixTests(unittest.TestCase):
             self.assertIn('revision="refs/tags/android15-6.6.119_r00"', override)
             self.assertIn('.source_date_epoch_dir', override)
 
+    def test_shirkneko_sukisu_native_avc_susfs_and_version_compat(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = BuildConfig('android15', '6.6', '119', '2026-01', ksu_version_code='33000')
+            builder = KernelBuilder(cfg, tmp)
+            kdir = builder.work_dir / 'KernelSU/kernel'
+            for sub in ('feature', 'policy', 'include/uapi', 'core', 'supercall', 'manager', 'kbuild-config'):
+                (kdir / sub).mkdir(parents=True)
+            (builder.work_dir / 'common/arch/arm64/configs').mkdir(parents=True)
+            defconfig = builder.work_dir / 'common/arch/arm64/configs/gki_defconfig'
+            defconfig.write_text('# base\n')
+            (kdir / 'Kconfig').write_text('config KSU_SUSFS_INLINE_HOOK\n\tbool\n')
+
+            (kdir / 'include/uapi/feature.h').write_text('enum { KSU_FEATURE_AVC_SPOOF = 10003, KSU_FEATURE_MAX };\n')
+            (kdir / 'policy/feature.c').write_text('[KSU_FEATURE_AVC_SPOOF] = "avc_spoof",\n')
+            (kdir / 'core/unity.h').write_text('#include "feature/avc_spoof.c"\n')
+            (kdir / 'feature/avc_spoof.c').write_text('static bool ksu_avc_spoof_enabled = true;\n')
+            (kdir / 'kbuild-config/version.mk').write_text(
+                'VERSION_BASE   := 30000\n'
+                'VERSION_OFFSET := 996\n'
+                'LOCAL_COUNT     := $(git_commit_count)\n'
+                'KSU_VERSION     := $(if $(LOCAL_COUNT),$(shell expr $(VERSION_BASE) + $(LOCAL_COUNT) + $(VERSION_OFFSET)),$(VERSION_BASE))\n'
+            )
+            (kdir / 'kbuild-config/cflags.mk').write_text('CFLAGS_core/init.o += -g0 -fno-unwind-tables\n')
+            (kdir / 'supercall/supercall.c').write_text(
+                '\t\tcase CMD_SUSFS_SET_SUS_PATH_UID_FILTER:\n'
+                '\t\t\tsusfs_set_sus_path_uid_filter(arg);\n'
+                '\t\t\treturn 0;\n'
+            )
+            (kdir / 'manager/pkg_observer.c').write_text(
+                '#if defined(CONFIG_KSU_SUSFS_SUS_PATH) \n'
+                '\t// Renew the sus path uid bitmap filter after packages.list changed\n'
+                '\tsusfs_parse_sus_path_app_strings();\n'
+                '#endif\n'
+            )
+
+            # Native AVC spoof, 6.6 SUS_PATH=y & ENABLE_LOG=y, version.mk pinning, SUSFS guards
+            builder.pin_ksu_version()
+            self.assertIn('LOCAL_COUNT     := 2004', (kdir / 'kbuild-config/version.mk').read_text())
+            builder.enable_avc_log_spoofing()
+            builder.verify_avc_log_spoofing()
+            builder.configure_kernel()
+            cfg_text = defconfig.read_text()
+            self.assertIn('CONFIG_KSU_SUSFS_SUS_PATH=y\n', cfg_text)
+            self.assertIn('CONFIG_KSU_SUSFS_ENABLE_LOG=y\n', cfg_text)
+            self.assertIn('CONFIG_KPM=y\n', cfg_text)
+
+            builder._fix_kernelsu_newer_kernels()
+            builder._fix_kernelsu_newer_kernels()
+            sc_text = (kdir / 'supercall/supercall.c').read_text()
+            self.assertEqual(1, sc_text.count('#ifdef CMD_SUSFS_SET_SUS_PATH_UID_FILTER'))
+            pkg_text = (kdir / 'manager/pkg_observer.c').read_text()
+            self.assertEqual(1, pkg_text.count('defined(CONFIG_KSU_SUSFS_SUS_PATH) && defined(CMD_SUSFS_SET_SUS_PATH_UID_FILTER)'))
+
+            # 6.18 must strip -g0 in kbuild-config/cflags.mk
+            cfg618 = BuildConfig('android17', '6.18', '32', '2026-09')
+            builder618 = KernelBuilder(cfg618, tmp)
+            builder618._fix_kernelsu_newer_kernels(builder.work_dir / 'KernelSU')
+            self.assertIn('CFLAGS_core/init.o += -g -fno-unwind-tables', (kdir / 'kbuild-config/cflags.mk').read_text())
+
+            # Workflows must not pin legacy 1cfa5734 / 41150 by default
+            workflows_dir = Path(__file__).resolve().parents[1] / '.github/workflows'
+            for name in ('build-kernels.yml', 'kernel-build.yml'):
+                wf = (workflows_dir / name).read_text()
+                self.assertNotIn("default: '1cfa57340590971cba7521ed536da8ebbedc5f0a'", wf)
+                self.assertNotIn("default: '41150'", wf)
+
 
 if __name__ == '__main__':
     unittest.main()

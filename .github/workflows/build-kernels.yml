@@ -16,25 +16,25 @@ on:
           - Custom(自定义)
         default: Stable(标准)
       kernelsu_branch:
-        description: '自定义 SukiSU 分支 / tag / commit（仅 Custom 时使用，留空回退 builtin-new）'
+        description: '自定义 SukiSU 分支 / tag / commit（仅 Custom 时使用，留空回退 builtin）'
         required: false
         type: string
         default: ''
       kernelsu_commit:
-        description: 'SukiSU commit（41150 使用已验证的 builtin 内核提交；优先级最高）'
+        description: '指定 SukiSU commit（可选，留空跟随 shirkneko/SukiSU builtin 最新提交；优先级最高）'
         required: false
         type: string
-        default: '1cfa57340590971cba7521ed536da8ebbedc5f0a'
+        default: ''
       susfs_commit:
         description: '覆盖所有系列的 SUSFS commit；默认留空，使用各系列固定提交（6.18 使用内置移植）'
         required: false
         type: string
         default: ''
       ksu_version_code:
-        description: 'SukiSU 管理器版本号（v4.3.0-r2 APK = 41150）'
+        description: '可选：钉住内核侧 SukiSU 版本号（留空使用 SukiSU 自动计算版本）'
         required: false
         type: string
-        default: '41150'
+        default: ''
       custom_version:
         description: '自定义版本名称 (可选)'
         required: false
