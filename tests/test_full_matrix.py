@@ -670,6 +670,67 @@ class FullMatrixTests(unittest.TestCase):
                 self.assertNotIn("default: '1cfa57340590971cba7521ed536da8ebbedc5f0a'", wf)
                 self.assertNotIn("default: '41150'", wf)
 
+    def test_618_susfs_nd_flags_no_collision_and_module_protected_fix(self):
+        susfs_def = (
+            Path(__file__).resolve().parents[1]
+            / '.github/workflows/vendor/susfs618/kernel_patches/include/linux/susfs_def.h'
+        ).read_text()
+        # 6.18 uses BIT(25) (0x2000000) for LOOKUP_NO_MAGICLINKS; ND_FLAGS_LOOKUP_LAST must use BIT(30)
+        self.assertNotIn('#define ND_FLAGS_LOOKUP_LAST 0x2000000', susfs_def)
+        self.assertIn('#define ND_FLAGS_LOOKUP_LAST 0x40000000', susfs_def)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg618 = BuildConfig('android17', '6.18', '32', '2026-09')
+            builder618 = KernelBuilder(cfg618, tmp)
+            mod_main = builder618.work_dir / 'common/kernel/module/main.c'
+            mod_main.parent.mkdir(parents=True)
+            mod_main.write_text(
+                '#ifdef CONFIG_MODULE_SIG\n'
+                '\tif (fsa.is_protected && !mod->sig_ok) {\n'
+                '\t\tpr_warn("%s: Cannot use protected symbol %s\\n", mod->name, name);\n'
+                '\t\tfsa.sym = ERR_PTR(-EACCES);\n'
+                '\t\tgoto getname;\n'
+                '\t}\n'
+                '#endif\n'
+            )
+            builder618._fix_module_protected_symbols()
+            builder618._fix_module_protected_symbols()
+            patched = mod_main.read_text()
+            self.assertEqual(1, patched.count('if (is_module_sig_enforced() && fsa.is_protected && !mod->sig_ok) {'))
+
+            # Non-6.18 builds must not touch module/main.c
+            cfg612 = BuildConfig('android16', '6.12', '90', '2026-09')
+            builder612 = KernelBuilder(cfg612, tmp)
+            mod_main_612 = builder612.work_dir / 'common/kernel/module/main.c'
+            mod_main_612.parent.mkdir(parents=True)
+            orig_612 = '#ifdef CONFIG_MODULE_SIG\n\tif (fsa.is_protected && !mod->sig_ok) {\n#endif\n'
+            mod_main_612.write_text(orig_612)
+            builder612._fix_module_protected_symbols()
+            self.assertEqual(orig_612, mod_main_612.read_text())
+
+            # Legacy hook/lsm_hook.c also reserves a slot in lsm_count.h on 6.12/6.18
+            lsm_count = builder612.work_dir / 'common/include/linux/lsm_count.h'
+            lsm_count.parent.mkdir(parents=True)
+            lsm_count.write_text(
+                '#define __COUNT_LSMS(skipped_arg, args...) COUNT_ARGS(args...)\n'
+                '#define MAX_LSM_COUNT \\\n'
+                '\tCOUNT_LSMS( \\\n'
+                '\t\tCAPABILITIES_ENABLED \\\n'
+                '\t\tIPE_ENABLED)\n'
+            )
+            lsm_hook = builder612.work_dir / 'KernelSU/kernel/hook/lsm_hook.c'
+            lsm_hook.parent.mkdir(parents=True)
+            lsm_hook.write_text(
+                '#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 11, 0)\n'
+                '    security_add_hooks(ksu_hooks, ARRAY_SIZE(ksu_hooks), "ksu");\n'
+                '#endif\n'
+            )
+            builder612._fix_kernelsu_newer_kernels()
+            builder612._fix_kernelsu_newer_kernels()
+            lsm_text = lsm_count.read_text()
+            self.assertEqual(1, lsm_text.count('#define KSU_LSM_ENABLED 1,'))
+            self.assertIn('\t\tKSU_LSM_ENABLED)', lsm_text)
+
 
 if __name__ == '__main__':
     unittest.main()

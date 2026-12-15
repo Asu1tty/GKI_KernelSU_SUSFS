@@ -872,9 +872,10 @@ CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y
                 self._apply_patch(fix, common_dir, required=False)
 
     def apply_toolchain_fixes(self):
-        """构建前的源码兼容修复（kallsyms / resolve_btfids）。"""
+        """构建前的源码兼容修复（kallsyms / resolve_btfids / 6.18 protected symbols）。"""
         self._fix_kallsyms_on_each_symbol()
         self._fix_resolve_btfids_fatal_warnings()
+        self._fix_module_protected_symbols()
 
         if self.config.kernel_version not in ("6.12", "6.18"):
             return
@@ -913,6 +914,35 @@ CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y
         if " --fatal_warnings " in content:
             self._write(script, content.replace(" --fatal_warnings ", " "))
             logger.info("resolve_btfids: 移除 --fatal_warnings（重复 BTF 类型降级为警告）")
+
+    def _fix_module_protected_symbols(self):
+        """6.18: respect module.sig_enforce when checking KSYM_FLAG_PROTECTED.
+
+        Rebuilt standalone GKI Images use an ephemeral signing key, so stock
+        Google GKI/virtio .ko modules have mod->sig_ok == false and fail with
+        -EACCES ('Cannot use protected symbol') even with module.sig_enforce=0.
+        """
+        if self.config.kernel_version != "6.18":
+            return
+        path = self.work_dir / "common/kernel/module/main.c"
+        if not path.exists():
+            return
+        content = self._read(path)
+        old = (
+            "#ifdef CONFIG_MODULE_SIG\n"
+            "\tif (fsa.is_protected && !mod->sig_ok) {\n"
+        )
+        new = (
+            "#ifdef CONFIG_MODULE_SIG\n"
+            "\tif (is_module_sig_enforced() && fsa.is_protected && !mod->sig_ok) {\n"
+        )
+        if new in content:
+            return
+        if old not in content:
+            logger.warning("kernel/module/main.c 未找到预期的 is_protected 校验锚点，跳过")
+            return
+        self._write(path, content.replace(old, new, 1))
+        logger.info("6.18 module/main.c: protected symbol 校验改为遵循 is_module_sig_enforced()")
 
     def _fix_kallsyms_on_each_symbol(self):
         path = self.work_dir / "common/kernel/kallsyms.c"
@@ -1377,6 +1407,34 @@ CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y
                     continue
                 self._write(path, content.replace(old, new))
                 logger.info("KernelSU 兼容: %s (%s)", desc, path)
+                if rel == "hook/lsm_hook.c":
+                    self._fix_lsm_count_for_legacy_ksu()
+
+    def _fix_lsm_count_for_legacy_ksu(self):
+        """Reserve an LSM slot in MAX_LSM_COUNT for legacy KSU using security_add_hooks."""
+        if self.config.kernel_version not in ("6.12", "6.18"):
+            return
+        path = self.work_dir / "common/include/linux/lsm_count.h"
+        if not path.exists():
+            return
+        content = self._read(path)
+        if "KSU_LSM_ENABLED" in content:
+            return
+        macro_anchor = "#define __COUNT_LSMS("
+        list_anchor = "\t\tIPE_ENABLED)"
+        if macro_anchor not in content or list_anchor not in content:
+            return
+        ksu_macro = (
+            "#ifdef CONFIG_KSU\n"
+            "#define KSU_LSM_ENABLED 1,\n"
+            "#else\n"
+            "#define KSU_LSM_ENABLED\n"
+            "#endif\n\n"
+        )
+        content = content.replace(macro_anchor, ksu_macro + macro_anchor, 1)
+        content = content.replace(list_anchor, "\t\tIPE_ENABLED\t\t\\\n\t\tKSU_LSM_ENABLED)", 1)
+        self._write(path, content)
+        logger.info("lsm_count.h: 为旧版 KernelSU 预留 MAX_LSM_COUNT 槽位")
 
     def add_bbg(self):
         if not self.config.use_bbg:
