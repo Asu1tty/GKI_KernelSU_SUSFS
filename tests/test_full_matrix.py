@@ -655,11 +655,13 @@ class FullMatrixTests(unittest.TestCase):
             pkg_text = (kdir / 'manager/pkg_observer.c').read_text()
             self.assertEqual(2, pkg_text.count('defined(CONFIG_KSU_SUSFS_SUS_PATH) && defined(CMD_SUSFS_SET_SUS_PATH_UID_FILTER)'))
 
-            # 6.18 must strip -g0 in kbuild-config/cflags.mk
+            # 6.18 must strip -g0 in kbuild-config/cflags.mk, and must NOT drop static from selinux_hide.c without legacy downstream header
+            (kdir / 'feature/selinux_hide.c').write_text('static bool ksu_selinux_hide_enabled __read_mostly = true;\n')
             cfg618 = BuildConfig('android17', '6.18', '32', '2026-09')
             builder618 = KernelBuilder(cfg618, tmp)
             builder618._fix_kernelsu_newer_kernels(builder.work_dir / 'KernelSU')
             self.assertIn('CFLAGS_core/init.o += -g -fno-unwind-tables', (kdir / 'kbuild-config/cflags.mk').read_text())
+            self.assertIn('static bool ksu_selinux_hide_enabled __read_mostly = true;', (kdir / 'feature/selinux_hide.c').read_text())
 
             # Workflows must not pin legacy 1cfa5734 / 41150 by default
             workflows_dir = Path(__file__).resolve().parents[1] / '.github/workflows'

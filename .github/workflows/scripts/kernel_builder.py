@@ -1305,18 +1305,6 @@ CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y
             replacements.extend(
                 [
                     (
-                        "feature/selinux_hide.c",
-                        "static bool ksu_selinux_hide_enabled __read_mostly = true;",
-                        "bool ksu_selinux_hide_enabled __read_mostly = true;",
-                        "导出 ksu_selinux_hide_enabled",
-                    ),
-                    (
-                        "downstream/slow_avc_audit_defs.h",
-                        "static bool ksu_selinux_hide_enabled;",
-                        "extern bool ksu_selinux_hide_enabled;",
-                        "slow_avc_audit_defs.h 改为 extern 声明",
-                    ),
-                    (
                         "kbuild-config/cflags.mk",
                         "CFLAGS_core/init.o += -g0 -fno-unwind-tables",
                         "CFLAGS_core/init.o += -g -fno-unwind-tables",
@@ -1349,7 +1337,28 @@ CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y
         for root in roots:
             if not root.exists():
                 continue
-            for rel, old, new, desc in replacements:
+            root_replacements = list(replacements)
+            if (
+                self.config.kernel_version in ("6.12", "6.18")
+                and (root / "downstream/slow_avc_audit_defs.h").exists()
+            ):
+                root_replacements.extend(
+                    [
+                        (
+                            "feature/selinux_hide.c",
+                            "static bool ksu_selinux_hide_enabled __read_mostly = true;",
+                            "bool ksu_selinux_hide_enabled __read_mostly = true;",
+                            "导出 ksu_selinux_hide_enabled",
+                        ),
+                        (
+                            "downstream/slow_avc_audit_defs.h",
+                            "static bool ksu_selinux_hide_enabled;",
+                            "extern bool ksu_selinux_hide_enabled;",
+                            "slow_avc_audit_defs.h 改为 extern 声明",
+                        ),
+                    ]
+                )
+            for rel, old, new, desc in root_replacements:
                 path = root / rel
                 if not path.exists():
                     continue
