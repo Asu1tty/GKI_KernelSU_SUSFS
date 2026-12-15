@@ -40,6 +40,7 @@ from config import (
 )
 from patch_compat import (
     adapt_memory_ptshare_gup,
+    adapt_namespace_clone_mnt_t_flags,
     adapt_namespace_context,
     adapt_stat_vfs_getattr_error_check,
 )
@@ -1359,6 +1360,7 @@ CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y
         # 兜底上下文适配（namespace.c / stat.c LTS / memory.c 6.18-lts）
         for rel_src, adapter, desc in (
             ("fs/namespace.c", adapt_namespace_context, "namespace 补丁"),
+            ("fs/namespace.c", adapt_namespace_clone_mnt_t_flags, "fs/namespace.c clone_mnt mnt_t_flags 上下文"),
             ("fs/stat.c", adapt_stat_vfs_getattr_error_check, "fs/stat.c vfs_getattr 错误处理上下文"),
             ("mm/memory.c", adapt_memory_ptshare_gup, "mm/memory.c ptshare_get_user_page_vma_remote"),
         ):

@@ -31,6 +31,44 @@ def adapt_namespace_context(patch: str, namespace_source: str) -> str:
     return ''.join(sections)
 
 
+def adapt_namespace_clone_mnt_t_flags(patch: str, namespace_source: str) -> str:
+    # Late android17-6.18-lts added `mnt->mnt_t_flags = old->mnt_t_flags & T_UNBINDABLE;`
+    # right after `mnt->mnt.mnt_flags = READ_ONCE(...) & ~MNT_INTERNAL_FLAGS;` in clone_mnt().
+    # Preserve the upstream line as unchanged context and keep all SUSFS additions intact.
+    src_pattern = (
+        '\tmnt->mnt.mnt_flags = READ_ONCE(old->mnt.mnt_flags) &\n'
+        '\t\t\t     ~MNT_INTERNAL_FLAGS;\n'
+        '\tmnt->mnt_t_flags = old->mnt_t_flags & T_UNBINDABLE;\n'
+    )
+    if src_pattern not in namespace_source:
+        return patch
+
+    anchor = ' \t\t\t     ~MNT_INTERNAL_FLAGS;\n'
+    inserted = ' \tmnt->mnt_t_flags = old->mnt_t_flags & T_UNBINDABLE;\n'
+    sections = re.split(r'(?=^diff --git )', patch, flags=re.MULTILINE)
+    for i, section in enumerate(sections):
+        if not section.startswith('diff --git a/fs/namespace.c b/fs/namespace.c\n'):
+            continue
+        hunks = re.split(r'(?=^@@ )', section, flags=re.MULTILINE)
+        for j, hunk in enumerate(hunks):
+            if anchor not in hunk or 'VFSMOUNT_MNT_FLAGS_KSU_UNSHARED_MNT' not in hunk:
+                continue
+            if anchor + inserted in hunk:
+                continue
+            if hunk.count(anchor) != 1:
+                raise ValueError('Unexpected repeated ~MNT_INTERNAL_FLAGS context in fs/namespace.c patch')
+            header, body = hunk.split('\n', 1)
+            match = re.fullmatch(r'@@ -(\d+),(\d+) \+(\d+),(\d+) @@(.*)', header)
+            if not match:
+                raise ValueError(f'Unexpected fs/namespace.c patch header: {header}')
+            old_start, old_count, new_start, new_count, suffix = match.groups()
+            header = (f'@@ -{old_start},{int(old_count) + 1} '
+                      f'+{new_start},{int(new_count) + 1} @@{suffix}')
+            hunks[j] = header + '\n' + body.replace(anchor, anchor + inserted, 1)
+        sections[i] = ''.join(hunks)
+    return ''.join(sections)
+
+
 def adapt_stat_vfs_getattr_error_check(patch: str, stat_source: str) -> str:
     # Late 5.10/5.15 LTS branches added `if (error) goto out_path;` right after
     # `error = vfs_getattr(...)` in vfs_statx(). Preserve both the upstream

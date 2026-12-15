@@ -20,6 +20,7 @@ from config import BuildConfig
 from kernel_builder import KernelBuilder
 from patch_compat import (
     adapt_memory_ptshare_gup,
+    adapt_namespace_clone_mnt_t_flags,
     adapt_namespace_context,
     adapt_stat_vfs_getattr_error_check,
 )
@@ -481,6 +482,39 @@ class FullMatrixTests(unittest.TestCase):
             subprocess.run(['patch', '--batch', '-F0', '-p1'], cwd=root,
                            input=adapted_mem, text=True, capture_output=True, check=True)
             self.assertIn('ptshare_get_user_page_vma_remote(', (root / 'mm/memory.c').read_text())
+
+        ns_src = (
+            '\tmnt->mnt.mnt_flags = READ_ONCE(old->mnt.mnt_flags) &\n'
+            '\t\t\t     ~MNT_INTERNAL_FLAGS;\n'
+            '\tmnt->mnt_t_flags = old->mnt_t_flags & T_UNBINDABLE;\n'
+            '\n'
+            '\tif (flag & (CL_SLAVE | CL_PRIVATE))\n'
+        )
+        ns_diff = (
+            'diff --git a/fs/namespace.c b/fs/namespace.c\n'
+            '--- a/fs/namespace.c\n+++ b/fs/namespace.c\n'
+            '@@ -1,4 +1,9 @@\n'
+            ' \tmnt->mnt.mnt_flags = READ_ONCE(old->mnt.mnt_flags) &\n'
+            ' \t\t\t     ~MNT_INTERNAL_FLAGS;\n'
+            ' \n'
+            '+#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT\n'
+            '+\tif (unlikely(is_mnt_ksu_unshared))\n'
+            '+\t\tmnt->mnt.mnt_flags |= VFSMOUNT_MNT_FLAGS_KSU_UNSHARED_MNT;\n'
+            '+#endif\n'
+            '+\n'
+            ' \tif (flag & (CL_SLAVE | CL_PRIVATE))\n'
+        )
+        adapted_ns = adapt_namespace_clone_mnt_t_flags(ns_diff, ns_src)
+        self.assertEqual(adapted_ns, adapt_namespace_clone_mnt_t_flags(adapted_ns, ns_src))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'fs').mkdir()
+            (root / 'fs/namespace.c').write_text(ns_src)
+            subprocess.run(['patch', '--batch', '-F0', '-p1'], cwd=root,
+                           input=adapted_ns, text=True, capture_output=True, check=True)
+            patched_ns = (root / 'fs/namespace.c').read_text()
+            self.assertIn('mnt->mnt_t_flags = old->mnt_t_flags & T_UNBINDABLE;', patched_ns)
+            self.assertIn('VFSMOUNT_MNT_FLAGS_KSU_UNSHARED_MNT', patched_ns)
 
     def test_only_configs_filter(self):
         builds = matrix_generator.generate_build_matrix()
