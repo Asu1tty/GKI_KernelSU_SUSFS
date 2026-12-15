@@ -46,7 +46,7 @@ on:
         type: boolean
         default: false
       use_kpm:
-        description: '启用 KPM（仅 5.10/5.15/6.1 4K 生效，6.6/6.12/6.18 与 16K 自动关闭）'
+        description: '启用 KPM（5.10/5.15/6.1/6.6/6.12/6.18 4K 生效，16K 自动关闭）'
         required: true
         type: boolean
         default: true

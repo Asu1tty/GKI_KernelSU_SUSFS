@@ -1874,6 +1874,8 @@ CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y
 
     def _fetch_kpm_file(self, source: str, dest: Path, label: str):
         if source.startswith("https://"):
+            if dest.is_symlink() or dest.exists():
+                dest.unlink()
             self._run_cmd(
                 f"curl -fLSs --retry 3 --connect-timeout 20 {q(source)} -o {q(dest)}",
                 cwd=dest.parent,
@@ -1883,7 +1885,7 @@ CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y
         if not src_path.is_file():
             raise RuntimeError(f"找不到本地 {label} 文件: {src_path}")
         if src_path.resolve() != dest.resolve():
-            if dest.exists():
+            if dest.is_symlink() or dest.exists():
                 dest.unlink()
             shutil.copyfile(src_path, dest)
 
@@ -1940,6 +1942,8 @@ CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y
             raise RuntimeError(f"找不到 KPM 待修补镜像目录: {image_dir}")
         if not (image_dir / "Image").exists():
             raise RuntimeError(f"找不到待修补内核 Image: {image_dir / 'Image'}")
+        if not os.access(image_dir, os.W_OK):
+            os.chmod(image_dir, image_dir.stat().st_mode | 0o200)
 
         kpm_tools_source = self.config.resolve_kpm_tools_url()
         kpm_image_source = self.config.resolve_kpm_image_url()

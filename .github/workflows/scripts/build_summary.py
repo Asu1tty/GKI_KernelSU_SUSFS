@@ -55,7 +55,7 @@ def summarize(results_dir: Path, output: Path, matrix: list, inputs: dict):
         f"SukiSU commit: `{inputs.get('kernelsu_commit') or inputs.get('kernelsu_branch') or 'default'}`",
         f"Manager version code: `{inputs.get('ksu_version_code') or 'automatic'}`",
         "",
-        "KPM applies to 5.10/5.15/6.1 (4k); 6.6/6.12/6.18 and 16k automatically disable KPM.",
+        "KPM applies to 5.10/5.15/6.1/6.6/6.12/6.18 (4k); 16k automatically disables KPM.",
         "AVC log spoofing follows use_avc_log_spoof (requires use_susfs) and is enabled by default.",
         "Build success does not establish device boot compatibility.",
         "",

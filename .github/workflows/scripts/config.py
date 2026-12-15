@@ -112,8 +112,8 @@ KSU_CUSTOM_FALLBACK_BRANCH = KSU_BRANCH_BY_VERSION[KSUVersion.DEV.value]
 PAGE_SIZES = ("4k", "16k")
 # Kleaf --page_size 只在这些构建分支上可用
 PAGE_SIZE_16K_KERNELS = ("6.1", "6.6", "6.12", "6.18")
-# KPM 修补只在这些内核线上生效（6.6/6.12/6.18 不支持，16k 也会跳过）
-KPM_SUPPORTED_KERNELS = ("5.10", "5.15", "6.1")
+# KPM 修补支持全部 4K 内核线（16k 页面大小自动跳过）
+KPM_SUPPORTED_KERNELS = ("5.10", "5.15", "6.1", "6.6", "6.12", "6.18")
 
 
 # ---------------------------------------------------------------------------
@@ -169,8 +169,9 @@ OP8E_PATCH_URL = "https://github.com/zzh20188/GKI_KernelSU_SUSFS/raw/refs/heads/
 
 # KPM 工具与 payload 默认配置（支持 CLI/workflow/env 覆盖，空 superkey + SHA-256 校验）
 KPM_TOOLS_VERSION = "0.14.0"
-KPM_TOOLS_URL = "https://raw.githubusercontent.com/SukiSU-Ultra/SukiSU_patch/eec45788c9a115e5498040298133336d6b6071dd/kpm/kptools-linux"
-KPM_IMAGE_URL = "https://raw.githubusercontent.com/SukiSU-Ultra/SukiSU_patch/eec45788c9a115e5498040298133336d6b6071dd/kpm/kpimg"
+KPM_TOOLS_URL = "https://github.com/Asu1tty/GKI_KernelSU_SUSFS/releases/download/kpimg-e00-618-20261215/kptools-linux"
+KPM_IMAGE_URL = "https://github.com/Asu1tty/GKI_KernelSU_SUSFS/releases/download/kpimg-e00-618-20261215/kpimg"
+KPM_IMAGE_SHA256 = "59fde6f10efab08f9f7d266d890b872ad4a498da0bbe44204426a0434f5f0245"
 KPM_EXPECTED_VERSIONS = "e00"
 
 KPM_TOOLS_URL_ENV = "KPM_TOOLS_URL"
@@ -345,7 +346,11 @@ class BuildConfig:
     def resolve_kpm_image_sha256(self, env: Optional[dict] = None) -> Optional[str]:
         env_map = os.environ if env is None else env
         raw = (self.kpm_image_sha256 or "").strip() or (env_map.get(KPM_IMAGE_SHA256_ENV) or "").strip()
-        return raw.lower() if raw else None
+        if raw:
+            return raw.lower()
+        if self.resolve_kpm_image_url(env_map) == KPM_IMAGE_URL:
+            return KPM_IMAGE_SHA256.lower()
+        return None
 
     def resolve_kpm_expected_versions(self, env: Optional[dict] = None) -> list[str]:
         env_map = os.environ if env is None else env

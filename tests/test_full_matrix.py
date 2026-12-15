@@ -16,7 +16,7 @@ sys.path.insert(0, str(SCRIPTS))
 import build
 import build_summary
 import matrix_generator
-from config import BuildConfig
+from config import BuildConfig, KPM_IMAGE_SHA256
 from kernel_builder import KernelBuilder
 from patch_compat import (
     adapt_memory_ptshare_gup,
@@ -188,11 +188,14 @@ class FullMatrixTests(unittest.TestCase):
         self.assertTrue(BuildConfig('android13', '5.10', '198', '2024-01', use_kpm=True).kpm_effective)
         self.assertTrue(BuildConfig('android13', '5.15', '180', '2025-05', use_kpm=True).kpm_effective)
         self.assertTrue(BuildConfig('android14', '6.1', '176', '2026-09', use_kpm=True).kpm_effective)
-        # 16k and 6.6/6.12/6.18 automatically disable KPM
+        self.assertTrue(BuildConfig('android15', '6.6', '102', '2025-10', use_kpm=True).kpm_effective)
+        self.assertTrue(BuildConfig('android16', '6.12', '92', '2026-09', use_kpm=True).kpm_effective)
+        self.assertTrue(BuildConfig('android17', '6.18', '32', '2026-09', use_kpm=True).kpm_effective)
+        # 16k automatically disables KPM across all supported 16k kernels
         self.assertFalse(BuildConfig('android14', '6.1', '176', '2026-09', page_size='16k', use_kpm=True).kpm_effective)
-        self.assertFalse(BuildConfig('android15', '6.6', '102', '2025-10', use_kpm=True).kpm_effective)
-        self.assertFalse(BuildConfig('android16', '6.12', '92', '2026-09', use_kpm=True).kpm_effective)
-        self.assertFalse(BuildConfig('android17', '6.18', '32', '2026-09', use_kpm=True).kpm_effective)
+        self.assertFalse(BuildConfig('android15', '6.6', '102', '2025-10', page_size='16k', use_kpm=True).kpm_effective)
+        self.assertFalse(BuildConfig('android16', '6.12', '92', '2026-09', page_size='16k', use_kpm=True).kpm_effective)
+        self.assertFalse(BuildConfig('android17', '6.18', '32', '2026-09', page_size='16k', use_kpm=True).kpm_effective)
         # 5.10/5.15 reject 16k
         with self.assertRaises(ValueError):
             BuildConfig('android13', '5.10', '198', '2024-01', page_size='16k')
@@ -266,6 +269,9 @@ class FullMatrixTests(unittest.TestCase):
             'https://example.com/kpimg',
             cfg.resolve_kpm_image_url({'KPM_IMAGE_URL': 'https://example.com/kpimg'}),
         )
+        # Default URL pins default SHA-256; overriding URL clears default SHA-256 unless explicitly provided
+        self.assertEqual(KPM_IMAGE_SHA256, cfg.resolve_kpm_image_sha256({}))
+        self.assertIsNone(cfg.resolve_kpm_image_sha256({'KPM_IMAGE_URL': 'https://example.com/kpimg'}))
         explicit = BuildConfig(
             'android13', '5.10', '198', '2024-01',
             kpm_image_url='/abs/path/kpimg',
@@ -355,6 +361,42 @@ class FullMatrixTests(unittest.TestCase):
             fake_kptools.chmod(0o755)
             with self.assertRaisesRegex(RuntimeError, 'superkey'):
                 builder.patch_kpm_image()
+
+            # Bazel 6.18 output directory may be read-only (0555)
+            fake_kptools.write_text(
+                '#!/bin/sh\n'
+                'if [ "$1" = "-p" ]; then cp Image oImage; exit 0; fi\n'
+                'printf "[kernel]\\npatched=true\\n[kpimg]\\nversion=0xe00\\nsuperkey=\\n"\n'
+            )
+            fake_kptools.chmod(0o755)
+            cfg618 = BuildConfig(
+                'android17', '6.18', '32', '2026-09',
+                kpm_tools_url=str(fake_kptools),
+                kpm_image_url=str(fake_kpimg),
+                kpm_image_sha256=good_sha,
+                kpm_expected_versions='e00',
+            )
+            builder618 = KernelBuilder(cfg618, str(root / 'ws618'))
+            bazel_dir = builder618.work_dir / 'bazel-bin/common/kernel_aarch64'
+            cfg_dir = builder618.work_dir / 'bazel-bin/common/kernel_aarch64_config/out_dir'
+            bazel_dir.mkdir(parents=True)
+            cfg_dir.mkdir(parents=True)
+            (cfg_dir / '.config').write_text('CONFIG_KPM=y\n')
+            (bazel_dir / 'Image').write_bytes(b'raw-618-image')
+            bazel_dir.chmod(0o555)
+            orig_run618 = builder618._run_cmd
+            def stub_run618(cmd, cwd=None, check=True, capture_output=False, **kwargs):
+                if cmd.startswith('lz4 '):
+                    (bazel_dir / 'Image.lz4').write_bytes(b'lz4-618')
+                    return subprocess.CompletedProcess(cmd, 0, '', '')
+                return orig_run618(cmd, cwd=cwd, check=check, capture_output=capture_output, **kwargs)
+            try:
+                with patch.object(builder618, '_run_cmd', side_effect=stub_run618):
+                    builder618.patch_kpm_image()
+                self.assertTrue((bazel_dir / 'Image.lz4').is_file())
+                self.assertEqual('0xe00', builder618.kpimg_version_actual)
+            finally:
+                bazel_dir.chmod(0o755)
 
     def test_from_env_parses_kpm_avc_and_page_size(self):
         env = {
