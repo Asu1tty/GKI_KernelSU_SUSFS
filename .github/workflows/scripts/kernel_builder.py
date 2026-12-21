@@ -899,25 +899,38 @@ CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y
     def _fix_resolve_btfids_fatal_warnings(self):
         if self.config.kernel_version not in ("6.12", "6.18"):
             return
-        script = self.work_dir / "common/scripts/link-vmlinux.sh"
-        if not script.exists():
-            return
 
-        content = self._read(script)
-        old = (
-            '\tRESOLVE_BTFIDS_ARGS=""\n'
-            "\tif is_enabled CONFIG_WERROR; then\n"
-            '\t\tRESOLVE_BTFIDS_ARGS=" --fatal_warnings "\n'
-            "\tfi\n"
-        )
-        if old in content:
-            self._write(script, content.replace(old, '\tRESOLVE_BTFIDS_ARGS=""\n'))
-            logger.info("resolve_btfids: 移除 --fatal_warnings（重复 BTF 类型降级为警告）")
-            return
+        # Older 6.12 / early 6.18: --fatal_warnings lives in scripts/link-vmlinux.sh
+        link_script = self.work_dir / "common/scripts/link-vmlinux.sh"
+        if link_script.exists():
+            content = self._read(link_script)
+            old = (
+                '\tRESOLVE_BTFIDS_ARGS=""\n'
+                "\tif is_enabled CONFIG_WERROR; then\n"
+                '\t\tRESOLVE_BTFIDS_ARGS=" --fatal_warnings "\n'
+                "\tfi\n"
+            )
+            if old in content:
+                self._write(link_script, content.replace(old, '\tRESOLVE_BTFIDS_ARGS=""\n'))
+                logger.info("resolve_btfids: 移除 link-vmlinux.sh 中 --fatal_warnings（重复 BTF 类型降级为警告）")
+            elif "--fatal_warnings" in content:
+                patched = re.sub(r"[ \t]*--fatal_warnings\b", "", content)
+                if patched != content:
+                    self._write(link_script, patched)
+                    logger.info("resolve_btfids: 移除 link-vmlinux.sh 中 --fatal_warnings（重复 BTF 类型降级为警告）")
 
-        if " --fatal_warnings " in content:
-            self._write(script, content.replace(" --fatal_warnings ", " "))
-            logger.info("resolve_btfids: 移除 --fatal_warnings（重复 BTF 类型降级为警告）")
+        # Newer 6.18-lts+ (Meta gen-btf.sh refactor): --fatal_warnings moved to scripts/Makefile.btf
+        btf_makefile = self.work_dir / "common/scripts/Makefile.btf"
+        if btf_makefile.exists():
+            content = self._read(btf_makefile)
+            patched, count = re.subn(
+                r"(?m)^([ \t]*resolve-btfids-flags-\$\(CONFIG_WERROR\)[ \t]*\+=[^\n]*--fatal_warnings[^\n]*)$",
+                r"# \1  # disabled for SUSFS/KSU duplicate BTF type warnings",
+                content,
+            )
+            if count:
+                self._write(btf_makefile, patched)
+                logger.info("resolve_btfids: 移除 Makefile.btf 中 --fatal_warnings（重复 BTF 类型降级为警告）")
 
     def _fix_module_protected_symbols(self):
         """6.18: respect module.sig_enforce when checking KSYM_FLAG_PROTECTED.

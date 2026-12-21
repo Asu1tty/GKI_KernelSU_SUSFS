@@ -909,6 +909,29 @@ class FullMatrixTests(unittest.TestCase):
             self.assertEqual(1, hooks_text.count('static int susfs_selinux_lsm_setattr(u64 attr, void *value, size_t size);'))
             self.assertEqual(1, hooks_text.count('return susfs_selinux_lsm_setattr(attr, value, size);'))
 
+    def test_618_lts_resolve_btfids_fatal_warnings_in_makefile_btf(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = BuildConfig('android17', '6.18', 'X', 'lts')
+            builder = KernelBuilder(cfg, tmp)
+            scripts_dir = builder.work_dir / 'common/scripts'
+            scripts_dir.mkdir(parents=True)
+
+            btf_mk = scripts_dir / 'Makefile.btf'
+            btf_mk.write_text(
+                'resolve-btfids-flags-y :=\n'
+                'resolve-btfids-flags-$(CONFIG_WERROR) += --fatal_warnings\n'
+                'resolve-btfids-flags-$(if $(KBUILD_EXTMOD),y) += --distill_base\n'
+                'export RESOLVE_BTFIDS_FLAGS := $(resolve-btfids-flags-y)\n'
+            )
+
+            builder._fix_resolve_btfids_fatal_warnings()
+            builder._fix_resolve_btfids_fatal_warnings()
+
+            text = btf_mk.read_text()
+            self.assertIn('# resolve-btfids-flags-$(CONFIG_WERROR) += --fatal_warnings', text)
+            self.assertNotIn('\nresolve-btfids-flags-$(CONFIG_WERROR) += --fatal_warnings', text)
+            self.assertEqual(1, text.count('# disabled for SUSFS/KSU duplicate BTF type warnings'))
+
 
 if __name__ == '__main__':
     unittest.main()
