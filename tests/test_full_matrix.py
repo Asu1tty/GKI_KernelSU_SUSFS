@@ -830,9 +830,13 @@ class FullMatrixTests(unittest.TestCase):
             selinuxfs_c = common_dir / 'security/selinux/selinuxfs.c'
             selinuxfs_c.parent.mkdir(parents=True)
             selinuxfs_c.write_text(
+                'static ssize_t susfs_sel_write_access(struct file *file, char *buf, size_t size)\n'
+                '{\n'
                 '\tsusfs_security_compute_av_user(state, ssid, tsid, tclass, &avd);\n'
                 '\n'
                 '\tlength = scnprintf(buf, SIMPLE_TRANSACTION_LIMIT, "%x", avd.allowed);\n'
+                '\treturn length;\n'
+                '}\n'
             )
 
             builder._fix_susfs_selinux_hide(common_dir)
@@ -845,7 +849,13 @@ class FullMatrixTests(unittest.TestCase):
             self.assertEqual(1, selinuxfs_text.count('\tavd.seqno = 1;\n'))
 
             # Also verify >= 6.6 signature (no state arg)
-            selinuxfs_c.write_text('\tsusfs_security_compute_av_user(ssid, tsid, tclass, &avd);\n')
+            selinuxfs_c.write_text(
+                'static ssize_t susfs_sel_write_access(struct file *file, char *buf, size_t size)\n'
+                '{\n'
+                '\tsusfs_security_compute_av_user(ssid, tsid, tclass, &avd);\n'
+                '\treturn 0;\n'
+                '}\n'
+            )
             builder._fix_susfs_selinux_hide(common_dir)
             builder._fix_susfs_selinux_hide(common_dir)
             self.assertEqual(1, selinuxfs_c.read_text().count('\tavd.seqno = 1;\n'))

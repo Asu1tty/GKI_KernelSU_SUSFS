@@ -44,6 +44,10 @@ from patch_compat import (
     adapt_namespace_context,
     adapt_stat_vfs_getattr_error_check,
 )
+from selinux_hide_patcher import (
+    patch_kernelsu_selinux_hide,
+    patch_susfs_selinux_hide,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -1329,187 +1333,6 @@ CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y
                 "\tsusfs_parse_sus_path_app_strings();\n",
                 "保护 pkg_observer.c 中 susfs_parse_sus_path_app_strings 调用",
             ),
-            (
-                "feature/selinux_hide.h",
-                "\tif (mode == KSU_HIDE_QUERY_TRANS) {\n"
-                "\t\thit |= ksu_hide_type_filter(&task, poison);\n"
-                "\t} else if (mode == KSU_HIDE_QUERY_ACCESS) {\n"
-                "\t\thit |= ksu_hide_rule_filter(&src, &tgt, poison);\n"
-                "\t}\n",
-                "\tif (mode == KSU_HIDE_QUERY_TRANS) {\n"
-                "\t\thit |= ksu_hide_type_filter(&task, poison);\n"
-                "\t}\n"
-                "\t/*\n"
-                "\t * Do not turn tracked rules on stock contexts into -EINVAL on\n"
-                "\t * /sys/fs/selinux/access; SUSFS susfs_spoof_avd_allowed_rcu\n"
-                "\t * restores the stock 6-column AVD bitmap with added bits\n"
-                "\t * cleared and seqno=1, while custom types still return -EINVAL.\n"
-                "\t */\n",
-                "区分 tracked type 与 tracked rule：/access 对系统固有上下文规则不返回 -EINVAL",
-            ),
-            (
-                "feature/selinux_hide.c",
-                "\tif (!ksu_is_seccomp_enabled())\n\t\tgoto skip_destroy;\n",
-                "",
-                "移除 selinux_hide.c transaction_write 的 seccomp 前置条件（对齐官方 uid>=10000）",
-            ),
-            (
-                "feature/selinux_hide.c",
-                "\tif (!ksu_is_seccomp_enabled())\n\t\treturn ret;\n",
-                "",
-                "移除 selinux_hide.c validatetrans 的 seccomp 前置条件（对齐官方 uid>=10000）",
-            ),
-            (
-                "feature/selinux_hide.c",
-                "\tif (!ksu_is_seccomp_enabled())\n\t\tgoto orig_page;\n",
-                "",
-                "移除 selinux_hide.c status_open 的 seccomp 前置条件（对齐官方 uid>=10000）",
-            ),
-            (
-                "feature/selinux_hide.c",
-                "\tif (!ksu_is_seccomp_enabled())\n\t\treturn 0;\n",
-                "",
-                "移除 selinux_hide.c inline 钩子的 seccomp 前置条件（对齐官方 uid>=10000）",
-            ),
-            (
-                "feature/selinux_hide_arm64.c",
-                "\tif (!ksu_is_seccomp_enabled())\n\t\tgoto orig_page;\n",
-                "",
-                "移除 selinux_hide_arm64.c status_page 的 seccomp 前置条件（对齐官方 uid>=10000）",
-            ),
-            (
-                "feature/selinux_hide_arm64.c",
-                "\tif (!ksu_is_seccomp_enabled())\n\t\tgoto skip_destroy;\n",
-                "",
-                "移除 selinux_hide_arm64.c transaction_get 的 seccomp 前置条件（对齐官方 uid>=10000）",
-            ),
-            (
-                "selinux/sepolicy.c",
-                "#ifdef CONFIG_KSU_SUSFS\n"
-                "extern int susfs_add_sus_avd_allowed_by_type(u32 s_type, u32 t_type, u32 c_type, u32 orig_avd_allowed);\n"
-                "extern int susfs_add_sus_type(const char *secctx, u32 type_value);\n"
-                "#endif // CONFIG_KSU_SUSFS\n",
-                "#ifdef CONFIG_KSU_SUSFS\n"
-                "extern int susfs_add_sus_avd_allowed_by_type(u32 s_type, u32 t_type, u32 c_type, u32 orig_avd_allowed);\n"
-                "extern int susfs_add_sus_type(const char *secctx, u32 type_value);\n"
-                "extern bool susfs_is_sus_type_rcu(u32 type_value);\n"
-                "\n"
-                "#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 4, 0)\n"
-                "static u32 ksu_susfs_compute_effective_allowed(struct policydb *db,\n"
-                "\t\t\t\t\t       u32 s_val, u32 t_val,\n"
-                "\t\t\t\t\t       u16 c_val)\n"
-                "{\n"
-                "\tstruct ebitmap *sattr;\n"
-                "\tstruct ebitmap *tattr;\n"
-                "\tstruct ebitmap_node *snode, *tnode;\n"
-                "\tunsigned int i, j;\n"
-                "\tstruct avtab_key avkey;\n"
-                "\tstruct avtab_node *avnode;\n"
-                "\tu32 allowed = 0;\n"
-                "\n"
-                "\tif (!s_val || !t_val || s_val > db->p_types.nprim || t_val > db->p_types.nprim)\n"
-                "\t\treturn 0;\n"
-                "\tsattr = &db->type_attr_map_array[s_val - 1];\n"
-                "\ttattr = &db->type_attr_map_array[t_val - 1];\n"
-                "\tavkey.target_class = c_val;\n"
-                "\tavkey.specified = AVTAB_ALLOWED;\n"
-                "\tebitmap_for_each_positive_bit(sattr, snode, i) {\n"
-                "\t\tavkey.source_type = i + 1;\n"
-                "\t\tebitmap_for_each_positive_bit(tattr, tnode, j) {\n"
-                "\t\t\tavkey.target_type = j + 1;\n"
-                "\t\t\tavnode = avtab_search_node(&db->te_avtab, &avkey);\n"
-                "\t\t\tif (avnode)\n"
-                "\t\t\t\tallowed |= avnode->datum.u.data;\n"
-                "\t\t}\n"
-                "\t}\n"
-                "\treturn allowed;\n"
-                "}\n"
-                "\n"
-                "static void ksu_susfs_record_orig_avd(struct policydb *db,\n"
-                "\t\t\t\t      struct type_datum *src,\n"
-                "\t\t\t\t      struct type_datum *tgt,\n"
-                "\t\t\t\t      struct class_datum *cls)\n"
-                "{\n"
-                "\tbool src_sus, tgt_sus;\n"
-                "\tu32 orig_allowed;\n"
-                "\n"
-                "\trcu_read_lock();\n"
-                "\tsrc_sus = susfs_is_sus_type_rcu(src->value);\n"
-                "\ttgt_sus = susfs_is_sus_type_rcu(tgt->value);\n"
-                "\trcu_read_unlock();\n"
-                "\tif (src_sus || tgt_sus)\n"
-                "\t\treturn;\n"
-                "\n"
-                "\tif (!src->attribute && !tgt->attribute) {\n"
-                "\t\torig_allowed = ksu_susfs_compute_effective_allowed(\n"
-                "\t\t\tdb, src->value, tgt->value, cls->value);\n"
-                "\t\tsusfs_add_sus_avd_allowed_by_type(\n"
-                "\t\t\tsrc->value, tgt->value, cls->value, orig_allowed);\n"
-                "\t\treturn;\n"
-                "\t}\n"
-                "\n"
-                "\tif (src->attribute && !tgt->attribute) {\n"
-                "\t\tu32 idx;\n"
-                "\t\tfor (idx = 0; idx < db->p_types.nprim; idx++) {\n"
-                "\t\t\tstruct type_datum *td = db->type_val_to_struct[idx];\n"
-                "\t\t\tif (!td || td->attribute)\n"
-                "\t\t\t\tcontinue;\n"
-                "\t\t\tif (!ebitmap_get_bit(&db->type_attr_map_array[idx], src->value - 1))\n"
-                "\t\t\t\tcontinue;\n"
-                "\t\t\trcu_read_lock();\n"
-                "\t\t\tsrc_sus = susfs_is_sus_type_rcu(td->value);\n"
-                "\t\t\trcu_read_unlock();\n"
-                "\t\t\tif (src_sus)\n"
-                "\t\t\t\tcontinue;\n"
-                "\t\t\torig_allowed = ksu_susfs_compute_effective_allowed(\n"
-                "\t\t\t\tdb, td->value, tgt->value, cls->value);\n"
-                "\t\t\tsusfs_add_sus_avd_allowed_by_type(\n"
-                "\t\t\t\ttd->value, tgt->value, cls->value, orig_allowed);\n"
-                "\t\t}\n"
-                "\t} else if (!src->attribute && tgt->attribute) {\n"
-                "\t\tu32 idx;\n"
-                "\t\tfor (idx = 0; idx < db->p_types.nprim; idx++) {\n"
-                "\t\t\tstruct type_datum *td = db->type_val_to_struct[idx];\n"
-                "\t\t\tif (!td || td->attribute)\n"
-                "\t\t\t\tcontinue;\n"
-                "\t\t\tif (!ebitmap_get_bit(&db->type_attr_map_array[idx], tgt->value - 1))\n"
-                "\t\t\t\tcontinue;\n"
-                "\t\t\trcu_read_lock();\n"
-                "\t\t\ttgt_sus = susfs_is_sus_type_rcu(td->value);\n"
-                "\t\t\trcu_read_unlock();\n"
-                "\t\t\tif (tgt_sus)\n"
-                "\t\t\t\tcontinue;\n"
-                "\t\t\torig_allowed = ksu_susfs_compute_effective_allowed(\n"
-                "\t\t\t\tdb, src->value, td->value, cls->value);\n"
-                "\t\t\tsusfs_add_sus_avd_allowed_by_type(\n"
-                "\t\t\t\tsrc->value, td->value, cls->value, orig_allowed);\n"
-                "\t\t}\n"
-                "\t}\n"
-                "}\n"
-                "#endif\n"
-                "#endif // CONFIG_KSU_SUSFS\n",
-                "sepolicy.c 添加完整 stock effective AVD 位图记录辅助函数（含属性继承）",
-            ),
-            (
-                "selinux/sepolicy.c",
-                "#ifdef CONFIG_KSU_SUSFS\n"
-                "\t\t// track the allowed bits before inversion, SUSFS evades avc log\n"
-                "\t\t// spoofing based on this per type/class bitmap\n"
-                "\t\tsusfs_add_sus_avd_allowed_by_type(src->value, tgt->value, cls->value, node->datum.u.data);\n"
-                "#endif // CONFIG_KSU_SUSFS\n",
-                "#ifdef CONFIG_KSU_SUSFS\n"
-                "\t\t// Only record stock AVTAB_ALLOWED effective bitmap (including\n"
-                "\t\t// attribute-inherited permissions) before mutating an allow rule.\n"
-                "\t\tif (effect == AVTAB_ALLOWED) {\n"
-                "#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 4, 0)\n"
-                "\t\t\tksu_susfs_record_orig_avd(db, src, tgt, cls);\n"
-                "#else\n"
-                "\t\t\tsusfs_add_sus_avd_allowed_by_type(src->value, tgt->value, cls->value, node->datum.u.data);\n"
-                "#endif\n"
-                "\t\t}\n"
-                "#endif // CONFIG_KSU_SUSFS\n",
-                "sepolicy.c 仅对 AVTAB_ALLOWED 记录完整 stock AVD 位图",
-            ),
         ]
 
         if self.config.kernel_version in ("6.12", "6.18"):
@@ -1545,9 +1368,17 @@ CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y
             )
 
         seen = set()
+        seen_roots = set()
         for root in roots:
             if not root.exists():
                 continue
+            try:
+                resolved_root = root.resolve()
+            except OSError:
+                resolved_root = root
+            if resolved_root not in seen_roots:
+                seen_roots.add(resolved_root)
+                patch_kernelsu_selinux_hide(resolved_root, logger)
             root_replacements = list(replacements)
             if (
                 self.config.kernel_version in ("6.12", "6.18")
@@ -1726,196 +1557,8 @@ CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y
         self._fix_susfs_selinux_hide(common_dir)
 
     def _fix_susfs_selinux_hide(self, common_dir: Path):
-        """Fix SUSFS selinux_hide: exact type_value check in SUS_TYPE_HLIST & seqno=1 in susfs_sel_write_access."""
-        susfs_c = common_dir / "fs/susfs.c"
-        if susfs_c.is_file():
-            content = self._read(susfs_c)
-            old_block = (
-                "struct st_susfs_sus_type_hlist {\n"
-                "\tstruct hlist_node                       node;\n"
-                "};\n"
-                "\n"
-                "int susfs_add_sus_type(const char *secctx, u32 type_value) {\n"
-                "\tstruct st_susfs_sus_type_hlist *new_entry, *tmp_entry;\n"
-                "\tstruct hlist_node *tmp_hlist_node;\n"
-                "\tint err = 0;\n"
-                "\n"
-                "\tmutex_lock(&susfs_mutex_lock_sus_type);\n"
-                "\thash_for_each_possible_safe(SUS_TYPE_HLIST, tmp_entry, tmp_hlist_node, node, type_value) {\n"
-                "\t\tSUSFS_LOGE(\"secctx '%s', type_value '%u', was added before already\\n\",\n"
-                "\t\t\tsecctx, type_value);\n"
-                "\t\terr = -EINVAL;\n"
-                "\t\tgoto unlock;\n"
-                "\t}\n"
-                "\n"
-                "\tnew_entry = kzalloc(sizeof(struct st_susfs_sus_type_hlist), GFP_KERNEL);\n"
-                "\tif (!new_entry) {\n"
-                "\t\terr = -ENOMEM;\n"
-                "\t\tgoto unlock;\n"
-                "\t}\n"
-                "\n"
-                "\thash_add_rcu(SUS_TYPE_HLIST, &new_entry->node, type_value);\n"
-                "\tSUSFS_LOGI(\"secctx '%s', type '%u', has been added to SUS_TYPE_HLIST\\n\",\n"
-                "\t\t\t\t\tsecctx, type_value);\n"
-                "unlock:\n"
-                "\tmutex_unlock(&susfs_mutex_lock_sus_type);\n"
-                "\treturn err;\n"
-                "}\n"
-                "\n"
-                "bool susfs_is_sus_type_rcu(u32 type_value) {\n"
-                "\tstruct st_susfs_sus_type_hlist *entry = NULL;\n"
-                "\n"
-                "\thash_for_each_possible_rcu(SUS_TYPE_HLIST, entry, node, type_value) {\n"
-                "\t\treturn true;\n"
-                "\t}\n"
-                "\treturn false;\n"
-                "}"
-            )
-            new_block = (
-                "struct st_susfs_sus_type_hlist {\n"
-                "\tu32                                     type_value;\n"
-                "\tstruct hlist_node                       node;\n"
-                "};\n"
-                "\n"
-                "int susfs_add_sus_type(const char *secctx, u32 type_value) {\n"
-                "\tstruct st_susfs_sus_type_hlist *new_entry, *tmp_entry;\n"
-                "\tstruct hlist_node *tmp_hlist_node;\n"
-                "\tint err = 0;\n"
-                "\n"
-                "\tmutex_lock(&susfs_mutex_lock_sus_type);\n"
-                "\thash_for_each_possible_safe(SUS_TYPE_HLIST, tmp_entry, tmp_hlist_node, node, type_value) {\n"
-                "\t\tif (tmp_entry->type_value == type_value) {\n"
-                "\t\t\tSUSFS_LOGE(\"secctx '%s', type_value '%u', was added before already\\n\",\n"
-                "\t\t\t\tsecctx, type_value);\n"
-                "\t\t\terr = -EINVAL;\n"
-                "\t\t\tgoto unlock;\n"
-                "\t\t}\n"
-                "\t}\n"
-                "\n"
-                "\tnew_entry = kzalloc(sizeof(struct st_susfs_sus_type_hlist), GFP_KERNEL);\n"
-                "\tif (!new_entry) {\n"
-                "\t\terr = -ENOMEM;\n"
-                "\t\tgoto unlock;\n"
-                "\t}\n"
-                "\tnew_entry->type_value = type_value;\n"
-                "\n"
-                "\thash_add_rcu(SUS_TYPE_HLIST, &new_entry->node, type_value);\n"
-                "\tSUSFS_LOGI(\"secctx '%s', type '%u', has been added to SUS_TYPE_HLIST\\n\",\n"
-                "\t\t\t\t\tsecctx, type_value);\n"
-                "unlock:\n"
-                "\tmutex_unlock(&susfs_mutex_lock_sus_type);\n"
-                "\treturn err;\n"
-                "}\n"
-                "\n"
-                "bool susfs_is_sus_type_rcu(u32 type_value) {\n"
-                "\tstruct st_susfs_sus_type_hlist *entry = NULL;\n"
-                "\n"
-                "\thash_for_each_possible_rcu(SUS_TYPE_HLIST, entry, node, type_value) {\n"
-                "\t\tif (entry->type_value == type_value)\n"
-                "\t\t\treturn true;\n"
-                "\t}\n"
-                "\treturn false;\n"
-                "}"
-            )
-            if old_block in content:
-                self._write(susfs_c, content.replace(old_block, new_block, 1))
-                logger.info("SUSFS selinux_hide: 修复 SUS_TYPE_HLIST 哈希桶碰撞误判 (%s)", susfs_c)
-
-        selinuxfs_c = common_dir / "security/selinux/selinuxfs.c"
-        if selinuxfs_c.is_file():
-            content = self._read(selinuxfs_c)
-            pattern = re.compile(
-                r"(\tsusfs_security_compute_av_user\([^;\n]+&avd\);\n)(?!\tavd\.seqno = 1;\n)"
-            )
-            updated, count = pattern.subn(r"\1\tavd.seqno = 1;\n", content, count=1)
-            if count:
-                self._write(selinuxfs_c, updated)
-                logger.info("SUSFS selinux_hide: susfs_sel_write_access 固定 avd.seqno = 1 (%s)", selinuxfs_c)
-
-        hooks_c = common_dir / "security/selinux/hooks.c"
-        if hooks_c.is_file():
-            content = self._read(hooks_c)
-            changed = False
-
-            # 1) handle_selinux_setprocattr: 覆盖 exec/fscreate/keycreate/sockcreate/current 全部属性
-            procattr_old = (
-                "\tif ((likely(!strcmp(name, \"current\") &&\n"
-                "\t\t\t\tcurrent_uid().val >= 10000 &&\n"
-                "\t\t\t\tksu_selinux_hide_running)))"
-            )
-            procattr_new = "\tif (likely(current_uid().val >= 10000 && ksu_selinux_hide_running))"
-            if procattr_old in content:
-                content = content.replace(procattr_old, procattr_new, 1)
-                changed = True
-                logger.info("SUSFS selinux_hide: handle_selinux_setprocattr 放开全部 procattr 属性 (%s)", hooks_c)
-
-            # 2) selinux_inode_setxattr: 对 uid>=10000 走 susfs_security_context_to_sid（对齐官方 KernelSU）
-            setxattr_fn_re = re.compile(
-                r"(static int selinux_inode_setxattr\([^)]*\)\n\{.*?\n\})",
-                flags=re.DOTALL,
-            )
-            m_setxattr = setxattr_fn_re.search(content)
-            if m_setxattr and "susfs_security_context_to_sid(" not in m_setxattr.group(1):
-                fn_body = m_setxattr.group(1)
-                ctx_call_re = re.compile(
-                    r"(\trc = )security_context_to_sid(\([^;]*?&newsid[^;]*?\);)",
-                    flags=re.DOTALL,
-                )
-                patched_body, n_sub = ctx_call_re.subn(
-                    r"#ifdef CONFIG_KSU_SUSFS\n"
-                    r"\tif (likely(current_uid().val >= 10000 && ksu_selinux_hide_running))\n"
-                    r"\t\trc = susfs_security_context_to_sid\2\n"
-                    r"\telse\n"
-                    r"#endif\n"
-                    r"\t\trc = security_context_to_sid\2",
-                    fn_body,
-                    count=1,
-                )
-                if n_sub:
-                    content = (
-                        content[: m_setxattr.start()]
-                        + patched_body
-                        + content[m_setxattr.end() :]
-                    )
-                    changed = True
-                    logger.info("SUSFS selinux_hide: selinux_inode_setxattr 接入 susfs_security_context_to_sid (%s)", hooks_c)
-
-            # 3) Linux 6.8+ selinux_setselfattr (lsm_set_self_attr syscall): 同样分流到 susfs_selinux_lsm_setattr
-            m_decl = re.search(r"^(static int susfs_selinux_lsm_setattr\([^)\n]+\))", content, flags=re.MULTILINE)
-            if m_decl:
-                setself_re = re.compile(
-                    r"(static int selinux_setselfattr\([^)]*\)\n\{.*?\n\})",
-                    flags=re.DOTALL,
-                )
-                m_setself = setself_re.search(content)
-                if m_setself and "susfs_selinux_lsm_setattr(" not in m_setself.group(1):
-                    fn_body = m_setself.group(1)
-                    lsm_call_re = re.compile(
-                        r"(\treturn )selinux_lsm_setattr(\([^;]*?\);)",
-                        flags=re.DOTALL,
-                    )
-                    patched_body, n_sub = lsm_call_re.subn(
-                        r"#ifdef CONFIG_KSU_SUSFS\n"
-                        r"\tif (likely(current_uid().val >= 10000 && ksu_selinux_hide_running))\n"
-                        r"\t\treturn susfs_selinux_lsm_setattr\2\n"
-                        r"#endif\n"
-                        r"\treturn selinux_lsm_setattr\2",
-                        fn_body,
-                        count=1,
-                    )
-                    if n_sub:
-                        fwd = f"#ifdef CONFIG_KSU_SUSFS\n{m_decl.group(1)};\n#endif\n"
-                        content = (
-                            content[: m_setself.start()]
-                            + fwd
-                            + patched_body
-                            + content[m_setself.end() :]
-                        )
-                        changed = True
-                        logger.info("SUSFS selinux_hide: selinux_setselfattr 接入 susfs_selinux_lsm_setattr (%s)", hooks_c)
-
-            if changed:
-                self._write(hooks_c, content)
+        """Delegate SUSFS selinux_hide patching & fail-fast verification to selinux_hide_patcher."""
+        patch_susfs_selinux_hide(common_dir, logger)
 
     def apply_sukisu_patches(self):
         logger.info("=== 应用 SukiSU 附加补丁 ===")

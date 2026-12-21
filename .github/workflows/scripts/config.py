@@ -169,9 +169,9 @@ OP8E_PATCH_URL = "https://github.com/zzh20188/GKI_KernelSU_SUSFS/raw/refs/heads/
 
 # KPM 工具与 payload 默认配置（支持 CLI/workflow/env 覆盖，空 superkey + SHA-256 校验）
 KPM_TOOLS_VERSION = "0.14.0"
-KPM_TOOLS_URL = "https://github.com/Asu1tty/GKI_KernelSU_SUSFS/releases/download/kpimg-e00-618-20261221-r3/kptools-linux"
-KPM_IMAGE_URL = "https://github.com/Asu1tty/GKI_KernelSU_SUSFS/releases/download/kpimg-e00-618-20261221-r3/kpimg"
-KPM_IMAGE_SHA256 = "7cfe14e34abe22932ee008c58f671a559296417a1e4f89f05158240e3faa834a"
+KPM_TOOLS_URL = "https://github.com/Asu1tty/GKI_KernelSU_SUSFS/releases/download/kpimg-e00-618-20261221-r4/kptools-linux"
+KPM_IMAGE_URL = "https://github.com/Asu1tty/GKI_KernelSU_SUSFS/releases/download/kpimg-e00-618-20261221-r4/kpimg"
+KPM_IMAGE_SHA256 = "5df09c2f3eda5212a815e18e6f58a755717e11ed425ad0fc5d599bc59238becc"
 KPM_EXPECTED_VERSIONS = "e00"
 
 KPM_TOOLS_URL_ENV = "KPM_TOOLS_URL"
