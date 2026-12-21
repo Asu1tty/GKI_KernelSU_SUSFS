@@ -121,9 +121,9 @@ KPM_SUPPORTED_KERNELS = ("5.10", "5.15", "6.1", "6.6", "6.12", "6.18")
 # ---------------------------------------------------------------------------
 
 KSU_REPO_CONFIG = {
-    "repo_url": "https://git.zako.shirkneko.top:20004/shirkneko/SukiSU.git",
+    "repo_url": "https://git.nya.shirkneko.top:20003/shirkneko/SukiSU.git",
     "branch": "builtin",
-    "setup_script": "https://git.zako.shirkneko.top:20004/api/v1/repos/shirkneko/SukiSU/raw/kernel/setup.sh?ref=builtin",
+    "setup_script": "https://git.nya.shirkneko.top:20003/api/v1/repos/shirkneko/SukiSU/raw/kernel/setup.sh?ref=builtin",
 }
 
 SUSFS_REPO_CONFIG = {
