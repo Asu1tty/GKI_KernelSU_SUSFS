@@ -1348,6 +1348,42 @@ CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y
                 "区分 tracked type 与 tracked rule：/access 对系统固有上下文规则不返回 -EINVAL",
             ),
             (
+                "feature/selinux_hide.c",
+                "\tif (!ksu_is_seccomp_enabled())\n\t\tgoto skip_destroy;\n",
+                "",
+                "移除 selinux_hide.c transaction_write 的 seccomp 前置条件（对齐官方 uid>=10000）",
+            ),
+            (
+                "feature/selinux_hide.c",
+                "\tif (!ksu_is_seccomp_enabled())\n\t\treturn ret;\n",
+                "",
+                "移除 selinux_hide.c validatetrans 的 seccomp 前置条件（对齐官方 uid>=10000）",
+            ),
+            (
+                "feature/selinux_hide.c",
+                "\tif (!ksu_is_seccomp_enabled())\n\t\tgoto orig_page;\n",
+                "",
+                "移除 selinux_hide.c status_open 的 seccomp 前置条件（对齐官方 uid>=10000）",
+            ),
+            (
+                "feature/selinux_hide.c",
+                "\tif (!ksu_is_seccomp_enabled())\n\t\treturn 0;\n",
+                "",
+                "移除 selinux_hide.c inline 钩子的 seccomp 前置条件（对齐官方 uid>=10000）",
+            ),
+            (
+                "feature/selinux_hide_arm64.c",
+                "\tif (!ksu_is_seccomp_enabled())\n\t\tgoto orig_page;\n",
+                "",
+                "移除 selinux_hide_arm64.c status_page 的 seccomp 前置条件（对齐官方 uid>=10000）",
+            ),
+            (
+                "feature/selinux_hide_arm64.c",
+                "\tif (!ksu_is_seccomp_enabled())\n\t\tgoto skip_destroy;\n",
+                "",
+                "移除 selinux_hide_arm64.c transaction_get 的 seccomp 前置条件（对齐官方 uid>=10000）",
+            ),
+            (
                 "selinux/sepolicy.c",
                 "#ifdef CONFIG_KSU_SUSFS\n"
                 "extern int susfs_add_sus_avd_allowed_by_type(u32 s_type, u32 t_type, u32 c_type, u32 orig_avd_allowed);\n"
@@ -1795,6 +1831,91 @@ CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y
             if count:
                 self._write(selinuxfs_c, updated)
                 logger.info("SUSFS selinux_hide: susfs_sel_write_access 固定 avd.seqno = 1 (%s)", selinuxfs_c)
+
+        hooks_c = common_dir / "security/selinux/hooks.c"
+        if hooks_c.is_file():
+            content = self._read(hooks_c)
+            changed = False
+
+            # 1) handle_selinux_setprocattr: 覆盖 exec/fscreate/keycreate/sockcreate/current 全部属性
+            procattr_old = (
+                "\tif ((likely(!strcmp(name, \"current\") &&\n"
+                "\t\t\t\tcurrent_uid().val >= 10000 &&\n"
+                "\t\t\t\tksu_selinux_hide_running)))"
+            )
+            procattr_new = "\tif (likely(current_uid().val >= 10000 && ksu_selinux_hide_running))"
+            if procattr_old in content:
+                content = content.replace(procattr_old, procattr_new, 1)
+                changed = True
+                logger.info("SUSFS selinux_hide: handle_selinux_setprocattr 放开全部 procattr 属性 (%s)", hooks_c)
+
+            # 2) selinux_inode_setxattr: 对 uid>=10000 走 susfs_security_context_to_sid（对齐官方 KernelSU）
+            setxattr_fn_re = re.compile(
+                r"(static int selinux_inode_setxattr\([^)]*\)\n\{.*?\n\})",
+                flags=re.DOTALL,
+            )
+            m_setxattr = setxattr_fn_re.search(content)
+            if m_setxattr and "susfs_security_context_to_sid(" not in m_setxattr.group(1):
+                fn_body = m_setxattr.group(1)
+                ctx_call_re = re.compile(
+                    r"(\trc = )security_context_to_sid(\([^;]*?&newsid[^;]*?\);)",
+                    flags=re.DOTALL,
+                )
+                patched_body, n_sub = ctx_call_re.subn(
+                    r"#ifdef CONFIG_KSU_SUSFS\n"
+                    r"\tif (likely(current_uid().val >= 10000 && ksu_selinux_hide_running))\n"
+                    r"\t\trc = susfs_security_context_to_sid\2\n"
+                    r"\telse\n"
+                    r"#endif\n"
+                    r"\t\trc = security_context_to_sid\2",
+                    fn_body,
+                    count=1,
+                )
+                if n_sub:
+                    content = (
+                        content[: m_setxattr.start()]
+                        + patched_body
+                        + content[m_setxattr.end() :]
+                    )
+                    changed = True
+                    logger.info("SUSFS selinux_hide: selinux_inode_setxattr 接入 susfs_security_context_to_sid (%s)", hooks_c)
+
+            # 3) Linux 6.8+ selinux_setselfattr (lsm_set_self_attr syscall): 同样分流到 susfs_selinux_lsm_setattr
+            m_decl = re.search(r"^(static int susfs_selinux_lsm_setattr\([^)\n]+\))", content, flags=re.MULTILINE)
+            if m_decl:
+                setself_re = re.compile(
+                    r"(static int selinux_setselfattr\([^)]*\)\n\{.*?\n\})",
+                    flags=re.DOTALL,
+                )
+                m_setself = setself_re.search(content)
+                if m_setself and "susfs_selinux_lsm_setattr(" not in m_setself.group(1):
+                    fn_body = m_setself.group(1)
+                    lsm_call_re = re.compile(
+                        r"(\treturn )selinux_lsm_setattr(\([^;]*?\);)",
+                        flags=re.DOTALL,
+                    )
+                    patched_body, n_sub = lsm_call_re.subn(
+                        r"#ifdef CONFIG_KSU_SUSFS\n"
+                        r"\tif (likely(current_uid().val >= 10000 && ksu_selinux_hide_running))\n"
+                        r"\t\treturn susfs_selinux_lsm_setattr\2\n"
+                        r"#endif\n"
+                        r"\treturn selinux_lsm_setattr\2",
+                        fn_body,
+                        count=1,
+                    )
+                    if n_sub:
+                        fwd = f"#ifdef CONFIG_KSU_SUSFS\n{m_decl.group(1)};\n#endif\n"
+                        content = (
+                            content[: m_setself.start()]
+                            + fwd
+                            + patched_body
+                            + content[m_setself.end() :]
+                        )
+                        changed = True
+                        logger.info("SUSFS selinux_hide: selinux_setselfattr 接入 susfs_selinux_lsm_setattr (%s)", hooks_c)
+
+            if changed:
+                self._write(hooks_c, content)
 
     def apply_sukisu_patches(self):
         logger.info("=== 应用 SukiSU 附加补丁 ===")

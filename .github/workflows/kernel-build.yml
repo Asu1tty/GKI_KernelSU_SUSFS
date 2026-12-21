@@ -187,6 +187,7 @@ jobs:
       - name: Install dependencies
         timeout-minutes: 15
         run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft*.list
           sudo apt-get update
           sudo apt-get install -y ccache python3 git curl wget zip unzip xz-utils openssl pixz lz4
           pip install PyYAML

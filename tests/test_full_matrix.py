@@ -850,6 +850,55 @@ class FullMatrixTests(unittest.TestCase):
             builder._fix_susfs_selinux_hide(common_dir)
             self.assertEqual(1, selinuxfs_c.read_text().count('\tavd.seqno = 1;\n'))
 
+            # Verify selinux_hide.c drops seccomp gating (aligned with official KernelSU uid>=10000)
+            hide_c = kdir / 'feature/selinux_hide.c'
+            hide_c.write_text(
+                '\tif (!ksu_is_seccomp_enabled())\n\t\tgoto skip_destroy;\n'
+                '\tif (!ksu_is_seccomp_enabled())\n\t\treturn ret;\n'
+                '\tif (!ksu_is_seccomp_enabled())\n\t\tgoto orig_page;\n'
+                '\tif (!ksu_is_seccomp_enabled())\n\t\treturn 0;\n'
+            )
+            builder._fix_kernelsu_newer_kernels()
+            builder._fix_kernelsu_newer_kernels()
+            self.assertNotIn('ksu_is_seccomp_enabled', hide_c.read_text())
+
+            # Verify hooks.c patches: all procattr attrs, inode_setxattr, and 6.8+ setselfattr
+            hooks_c = common_dir / 'security/selinux/hooks.c'
+            hooks_c.write_text(
+                'static int selinux_inode_setxattr(struct dentry *dentry, const char *name,\n'
+                '\t\t\t\t  const void *value, size_t size, int flags)\n'
+                '{\n'
+                '\trc = security_context_to_sid(&selinux_state, value, size, &newsid,\n'
+                '\t\t\t\t     GFP_KERNEL);\n'
+                '\treturn rc;\n'
+                '}\n'
+                'static int selinux_setselfattr(unsigned int attr, struct lsm_ctx __user *ctx,\n'
+                '\t\t\t       u32 size, u32 flags)\n'
+                '{\n'
+                '\treturn selinux_lsm_setattr(attr, value, size);\n'
+                '}\n'
+                'static int susfs_selinux_lsm_setattr(u64 attr, void *value, size_t size)\n'
+                '{\n'
+                '\treturn 0;\n'
+                '}\n'
+                'static int handle_selinux_setprocattr(const char *name, void *value, size_t size)\n'
+                '{\n'
+                '\tif ((likely(!strcmp(name, "current") &&\n'
+                '\t\t\t\tcurrent_uid().val >= 10000 &&\n'
+                '\t\t\t\tksu_selinux_hide_running)))\n'
+                '\t\treturn susfs_selinux_setprocattr(name, value, size);\n'
+                '\treturn selinux_setprocattr(name, value, size);\n'
+                '}\n'
+            )
+            builder._fix_susfs_selinux_hide(common_dir)
+            builder._fix_susfs_selinux_hide(common_dir)
+            hooks_text = hooks_c.read_text()
+            self.assertNotIn('!strcmp(name, "current")', hooks_text)
+            self.assertIn('if (likely(current_uid().val >= 10000 && ksu_selinux_hide_running))', hooks_text)
+            self.assertEqual(1, hooks_text.count('rc = susfs_security_context_to_sid(&selinux_state, value, size, &newsid,'))
+            self.assertEqual(1, hooks_text.count('static int susfs_selinux_lsm_setattr(u64 attr, void *value, size_t size);'))
+            self.assertEqual(1, hooks_text.count('return susfs_selinux_lsm_setattr(attr, value, size);'))
+
 
 if __name__ == '__main__':
     unittest.main()
