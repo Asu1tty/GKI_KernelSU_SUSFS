@@ -882,10 +882,15 @@ class FullMatrixTests(unittest.TestCase):
                 '\t\t\t\t     GFP_KERNEL);\n'
                 '\treturn rc;\n'
                 '}\n'
-                'static int selinux_setselfattr(unsigned int attr, struct lsm_ctx __user *ctx,\n'
+                'static int selinux_setselfattr(unsigned int attr, struct lsm_ctx *ctx,\n'
                 '\t\t\t       u32 size, u32 flags)\n'
                 '{\n'
-                '\treturn selinux_lsm_setattr(attr, value, size);\n'
+                '\tint rc;\n'
+                '\n'
+                '\trc = selinux_lsm_setattr(attr, ctx->ctx, ctx->ctx_len);\n'
+                '\tif (rc > 0)\n'
+                '\t\treturn 0;\n'
+                '\treturn rc;\n'
                 '}\n'
                 'static int susfs_selinux_lsm_setattr(u64 attr, void *value, size_t size)\n'
                 '{\n'
@@ -907,7 +912,7 @@ class FullMatrixTests(unittest.TestCase):
             self.assertIn('if (likely(current_uid().val >= 10000 && ksu_selinux_hide_running))', hooks_text)
             self.assertEqual(1, hooks_text.count('rc = susfs_security_context_to_sid(&selinux_state, value, size, &newsid,'))
             self.assertEqual(1, hooks_text.count('static int susfs_selinux_lsm_setattr(u64 attr, void *value, size_t size);'))
-            self.assertEqual(1, hooks_text.count('return susfs_selinux_lsm_setattr(attr, value, size);'))
+            self.assertEqual(1, hooks_text.count('rc = susfs_selinux_lsm_setattr(attr, ctx->ctx, ctx->ctx_len);'))
 
     def test_618_lts_resolve_btfids_fatal_warnings_in_makefile_btf(self):
         with tempfile.TemporaryDirectory() as tmp:

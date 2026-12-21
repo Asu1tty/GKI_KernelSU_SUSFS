@@ -467,20 +467,26 @@ def _patch_susfs_selinux_hooks(path: Path, logger: logging.Logger) -> None:
             fn_body = content[s_start:s_end]
             if "susfs_selinux_lsm_setattr(" not in fn_body:
                 lsm_call_re = re.compile(
-                    r"([ \t]*)return\s+selinux_lsm_setattr(\([^;]*?\);)",
+                    r"([ \t]*)(return\s+|[A-Za-z_]\w*\s*=\s*)selinux_lsm_setattr(\([^;]*?\);)",
                     flags=re.DOTALL,
                 )
                 patched_body, n_sub = lsm_call_re.subn(
                     r"#ifdef CONFIG_KSU_SUSFS\n"
                     r"\1if (likely(current_uid().val >= 10000 && ksu_selinux_hide_running))\n"
-                    r"\1\treturn susfs_selinux_lsm_setattr\2\n"
+                    r"\1\t\2susfs_selinux_lsm_setattr\3\n"
+                    r"\1else\n"
                     r"#endif\n"
-                    r"\1return selinux_lsm_setattr\2",
+                    r"\1\t\2selinux_lsm_setattr\3",
                     fn_body,
                     count=1,
                 )
                 if n_sub:
-                    fwd = f"#ifdef CONFIG_KSU_SUSFS\n{m_decl.group(1)};\n#endif\n"
+                    proto_line = f"{m_decl.group(1)};"
+                    fwd = (
+                        ""
+                        if proto_line in content[:s_start]
+                        else f"#ifdef CONFIG_KSU_SUSFS\n{proto_line}\n#endif\n"
+                    )
                     content = content[:s_start] + fwd + patched_body + content[s_end:]
                     changed = True
                     logger.info("SUSFS selinux_hide: selinux_setselfattr 接入 susfs_selinux_lsm_setattr (%s)", path)
