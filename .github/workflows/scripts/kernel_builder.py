@@ -1329,6 +1329,151 @@ CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y
                 "\tsusfs_parse_sus_path_app_strings();\n",
                 "保护 pkg_observer.c 中 susfs_parse_sus_path_app_strings 调用",
             ),
+            (
+                "feature/selinux_hide.h",
+                "\tif (mode == KSU_HIDE_QUERY_TRANS) {\n"
+                "\t\thit |= ksu_hide_type_filter(&task, poison);\n"
+                "\t} else if (mode == KSU_HIDE_QUERY_ACCESS) {\n"
+                "\t\thit |= ksu_hide_rule_filter(&src, &tgt, poison);\n"
+                "\t}\n",
+                "\tif (mode == KSU_HIDE_QUERY_TRANS) {\n"
+                "\t\thit |= ksu_hide_type_filter(&task, poison);\n"
+                "\t}\n"
+                "\t/*\n"
+                "\t * Do not turn tracked rules on stock contexts into -EINVAL on\n"
+                "\t * /sys/fs/selinux/access; SUSFS susfs_spoof_avd_allowed_rcu\n"
+                "\t * restores the stock 6-column AVD bitmap with added bits\n"
+                "\t * cleared and seqno=1, while custom types still return -EINVAL.\n"
+                "\t */\n",
+                "区分 tracked type 与 tracked rule：/access 对系统固有上下文规则不返回 -EINVAL",
+            ),
+            (
+                "selinux/sepolicy.c",
+                "#ifdef CONFIG_KSU_SUSFS\n"
+                "extern int susfs_add_sus_avd_allowed_by_type(u32 s_type, u32 t_type, u32 c_type, u32 orig_avd_allowed);\n"
+                "extern int susfs_add_sus_type(const char *secctx, u32 type_value);\n"
+                "#endif // CONFIG_KSU_SUSFS\n",
+                "#ifdef CONFIG_KSU_SUSFS\n"
+                "extern int susfs_add_sus_avd_allowed_by_type(u32 s_type, u32 t_type, u32 c_type, u32 orig_avd_allowed);\n"
+                "extern int susfs_add_sus_type(const char *secctx, u32 type_value);\n"
+                "extern bool susfs_is_sus_type_rcu(u32 type_value);\n"
+                "\n"
+                "#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 4, 0)\n"
+                "static u32 ksu_susfs_compute_effective_allowed(struct policydb *db,\n"
+                "\t\t\t\t\t       u32 s_val, u32 t_val,\n"
+                "\t\t\t\t\t       u16 c_val)\n"
+                "{\n"
+                "\tstruct ebitmap *sattr;\n"
+                "\tstruct ebitmap *tattr;\n"
+                "\tstruct ebitmap_node *snode, *tnode;\n"
+                "\tunsigned int i, j;\n"
+                "\tstruct avtab_key avkey;\n"
+                "\tstruct avtab_node *avnode;\n"
+                "\tu32 allowed = 0;\n"
+                "\n"
+                "\tif (!s_val || !t_val || s_val > db->p_types.nprim || t_val > db->p_types.nprim)\n"
+                "\t\treturn 0;\n"
+                "\tsattr = &db->type_attr_map_array[s_val - 1];\n"
+                "\ttattr = &db->type_attr_map_array[t_val - 1];\n"
+                "\tavkey.target_class = c_val;\n"
+                "\tavkey.specified = AVTAB_ALLOWED;\n"
+                "\tebitmap_for_each_positive_bit(sattr, snode, i) {\n"
+                "\t\tavkey.source_type = i + 1;\n"
+                "\t\tebitmap_for_each_positive_bit(tattr, tnode, j) {\n"
+                "\t\t\tavkey.target_type = j + 1;\n"
+                "\t\t\tavnode = avtab_search_node(&db->te_avtab, &avkey);\n"
+                "\t\t\tif (avnode)\n"
+                "\t\t\t\tallowed |= avnode->datum.u.data;\n"
+                "\t\t}\n"
+                "\t}\n"
+                "\treturn allowed;\n"
+                "}\n"
+                "\n"
+                "static void ksu_susfs_record_orig_avd(struct policydb *db,\n"
+                "\t\t\t\t      struct type_datum *src,\n"
+                "\t\t\t\t      struct type_datum *tgt,\n"
+                "\t\t\t\t      struct class_datum *cls)\n"
+                "{\n"
+                "\tbool src_sus, tgt_sus;\n"
+                "\tu32 orig_allowed;\n"
+                "\n"
+                "\trcu_read_lock();\n"
+                "\tsrc_sus = susfs_is_sus_type_rcu(src->value);\n"
+                "\ttgt_sus = susfs_is_sus_type_rcu(tgt->value);\n"
+                "\trcu_read_unlock();\n"
+                "\tif (src_sus || tgt_sus)\n"
+                "\t\treturn;\n"
+                "\n"
+                "\tif (!src->attribute && !tgt->attribute) {\n"
+                "\t\torig_allowed = ksu_susfs_compute_effective_allowed(\n"
+                "\t\t\tdb, src->value, tgt->value, cls->value);\n"
+                "\t\tsusfs_add_sus_avd_allowed_by_type(\n"
+                "\t\t\tsrc->value, tgt->value, cls->value, orig_allowed);\n"
+                "\t\treturn;\n"
+                "\t}\n"
+                "\n"
+                "\tif (src->attribute && !tgt->attribute) {\n"
+                "\t\tu32 idx;\n"
+                "\t\tfor (idx = 0; idx < db->p_types.nprim; idx++) {\n"
+                "\t\t\tstruct type_datum *td = db->type_val_to_struct[idx];\n"
+                "\t\t\tif (!td || td->attribute)\n"
+                "\t\t\t\tcontinue;\n"
+                "\t\t\tif (!ebitmap_get_bit(&db->type_attr_map_array[idx], src->value - 1))\n"
+                "\t\t\t\tcontinue;\n"
+                "\t\t\trcu_read_lock();\n"
+                "\t\t\tsrc_sus = susfs_is_sus_type_rcu(td->value);\n"
+                "\t\t\trcu_read_unlock();\n"
+                "\t\t\tif (src_sus)\n"
+                "\t\t\t\tcontinue;\n"
+                "\t\t\torig_allowed = ksu_susfs_compute_effective_allowed(\n"
+                "\t\t\t\tdb, td->value, tgt->value, cls->value);\n"
+                "\t\t\tsusfs_add_sus_avd_allowed_by_type(\n"
+                "\t\t\t\ttd->value, tgt->value, cls->value, orig_allowed);\n"
+                "\t\t}\n"
+                "\t} else if (!src->attribute && tgt->attribute) {\n"
+                "\t\tu32 idx;\n"
+                "\t\tfor (idx = 0; idx < db->p_types.nprim; idx++) {\n"
+                "\t\t\tstruct type_datum *td = db->type_val_to_struct[idx];\n"
+                "\t\t\tif (!td || td->attribute)\n"
+                "\t\t\t\tcontinue;\n"
+                "\t\t\tif (!ebitmap_get_bit(&db->type_attr_map_array[idx], tgt->value - 1))\n"
+                "\t\t\t\tcontinue;\n"
+                "\t\t\trcu_read_lock();\n"
+                "\t\t\ttgt_sus = susfs_is_sus_type_rcu(td->value);\n"
+                "\t\t\trcu_read_unlock();\n"
+                "\t\t\tif (tgt_sus)\n"
+                "\t\t\t\tcontinue;\n"
+                "\t\t\torig_allowed = ksu_susfs_compute_effective_allowed(\n"
+                "\t\t\t\tdb, src->value, td->value, cls->value);\n"
+                "\t\t\tsusfs_add_sus_avd_allowed_by_type(\n"
+                "\t\t\t\tsrc->value, td->value, cls->value, orig_allowed);\n"
+                "\t\t}\n"
+                "\t}\n"
+                "}\n"
+                "#endif\n"
+                "#endif // CONFIG_KSU_SUSFS\n",
+                "sepolicy.c 添加完整 stock effective AVD 位图记录辅助函数（含属性继承）",
+            ),
+            (
+                "selinux/sepolicy.c",
+                "#ifdef CONFIG_KSU_SUSFS\n"
+                "\t\t// track the allowed bits before inversion, SUSFS evades avc log\n"
+                "\t\t// spoofing based on this per type/class bitmap\n"
+                "\t\tsusfs_add_sus_avd_allowed_by_type(src->value, tgt->value, cls->value, node->datum.u.data);\n"
+                "#endif // CONFIG_KSU_SUSFS\n",
+                "#ifdef CONFIG_KSU_SUSFS\n"
+                "\t\t// Only record stock AVTAB_ALLOWED effective bitmap (including\n"
+                "\t\t// attribute-inherited permissions) before mutating an allow rule.\n"
+                "\t\tif (effect == AVTAB_ALLOWED) {\n"
+                "#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 4, 0)\n"
+                "\t\t\tksu_susfs_record_orig_avd(db, src, tgt, cls);\n"
+                "#else\n"
+                "\t\t\tsusfs_add_sus_avd_allowed_by_type(src->value, tgt->value, cls->value, node->datum.u.data);\n"
+                "#endif\n"
+                "\t\t}\n"
+                "#endif // CONFIG_KSU_SUSFS\n",
+                "sepolicy.c 仅对 AVTAB_ALLOWED 记录完整 stock AVD 位图",
+            ),
         ]
 
         if self.config.kernel_version in ("6.12", "6.18"):
@@ -1542,6 +1687,114 @@ CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y
         self._run_vendor_script(
             "susfs_fdinfo_fanotify_arity.py", str(common_dir), cwd=common_dir
         )
+        self._fix_susfs_selinux_hide(common_dir)
+
+    def _fix_susfs_selinux_hide(self, common_dir: Path):
+        """Fix SUSFS selinux_hide: exact type_value check in SUS_TYPE_HLIST & seqno=1 in susfs_sel_write_access."""
+        susfs_c = common_dir / "fs/susfs.c"
+        if susfs_c.is_file():
+            content = self._read(susfs_c)
+            old_block = (
+                "struct st_susfs_sus_type_hlist {\n"
+                "\tstruct hlist_node                       node;\n"
+                "};\n"
+                "\n"
+                "int susfs_add_sus_type(const char *secctx, u32 type_value) {\n"
+                "\tstruct st_susfs_sus_type_hlist *new_entry, *tmp_entry;\n"
+                "\tstruct hlist_node *tmp_hlist_node;\n"
+                "\tint err = 0;\n"
+                "\n"
+                "\tmutex_lock(&susfs_mutex_lock_sus_type);\n"
+                "\thash_for_each_possible_safe(SUS_TYPE_HLIST, tmp_entry, tmp_hlist_node, node, type_value) {\n"
+                "\t\tSUSFS_LOGE(\"secctx '%s', type_value '%u', was added before already\\n\",\n"
+                "\t\t\tsecctx, type_value);\n"
+                "\t\terr = -EINVAL;\n"
+                "\t\tgoto unlock;\n"
+                "\t}\n"
+                "\n"
+                "\tnew_entry = kzalloc(sizeof(struct st_susfs_sus_type_hlist), GFP_KERNEL);\n"
+                "\tif (!new_entry) {\n"
+                "\t\terr = -ENOMEM;\n"
+                "\t\tgoto unlock;\n"
+                "\t}\n"
+                "\n"
+                "\thash_add_rcu(SUS_TYPE_HLIST, &new_entry->node, type_value);\n"
+                "\tSUSFS_LOGI(\"secctx '%s', type '%u', has been added to SUS_TYPE_HLIST\\n\",\n"
+                "\t\t\t\t\tsecctx, type_value);\n"
+                "unlock:\n"
+                "\tmutex_unlock(&susfs_mutex_lock_sus_type);\n"
+                "\treturn err;\n"
+                "}\n"
+                "\n"
+                "bool susfs_is_sus_type_rcu(u32 type_value) {\n"
+                "\tstruct st_susfs_sus_type_hlist *entry = NULL;\n"
+                "\n"
+                "\thash_for_each_possible_rcu(SUS_TYPE_HLIST, entry, node, type_value) {\n"
+                "\t\treturn true;\n"
+                "\t}\n"
+                "\treturn false;\n"
+                "}"
+            )
+            new_block = (
+                "struct st_susfs_sus_type_hlist {\n"
+                "\tu32                                     type_value;\n"
+                "\tstruct hlist_node                       node;\n"
+                "};\n"
+                "\n"
+                "int susfs_add_sus_type(const char *secctx, u32 type_value) {\n"
+                "\tstruct st_susfs_sus_type_hlist *new_entry, *tmp_entry;\n"
+                "\tstruct hlist_node *tmp_hlist_node;\n"
+                "\tint err = 0;\n"
+                "\n"
+                "\tmutex_lock(&susfs_mutex_lock_sus_type);\n"
+                "\thash_for_each_possible_safe(SUS_TYPE_HLIST, tmp_entry, tmp_hlist_node, node, type_value) {\n"
+                "\t\tif (tmp_entry->type_value == type_value) {\n"
+                "\t\t\tSUSFS_LOGE(\"secctx '%s', type_value '%u', was added before already\\n\",\n"
+                "\t\t\t\tsecctx, type_value);\n"
+                "\t\t\terr = -EINVAL;\n"
+                "\t\t\tgoto unlock;\n"
+                "\t\t}\n"
+                "\t}\n"
+                "\n"
+                "\tnew_entry = kzalloc(sizeof(struct st_susfs_sus_type_hlist), GFP_KERNEL);\n"
+                "\tif (!new_entry) {\n"
+                "\t\terr = -ENOMEM;\n"
+                "\t\tgoto unlock;\n"
+                "\t}\n"
+                "\tnew_entry->type_value = type_value;\n"
+                "\n"
+                "\thash_add_rcu(SUS_TYPE_HLIST, &new_entry->node, type_value);\n"
+                "\tSUSFS_LOGI(\"secctx '%s', type '%u', has been added to SUS_TYPE_HLIST\\n\",\n"
+                "\t\t\t\t\tsecctx, type_value);\n"
+                "unlock:\n"
+                "\tmutex_unlock(&susfs_mutex_lock_sus_type);\n"
+                "\treturn err;\n"
+                "}\n"
+                "\n"
+                "bool susfs_is_sus_type_rcu(u32 type_value) {\n"
+                "\tstruct st_susfs_sus_type_hlist *entry = NULL;\n"
+                "\n"
+                "\thash_for_each_possible_rcu(SUS_TYPE_HLIST, entry, node, type_value) {\n"
+                "\t\tif (entry->type_value == type_value)\n"
+                "\t\t\treturn true;\n"
+                "\t}\n"
+                "\treturn false;\n"
+                "}"
+            )
+            if old_block in content:
+                self._write(susfs_c, content.replace(old_block, new_block, 1))
+                logger.info("SUSFS selinux_hide: 修复 SUS_TYPE_HLIST 哈希桶碰撞误判 (%s)", susfs_c)
+
+        selinuxfs_c = common_dir / "security/selinux/selinuxfs.c"
+        if selinuxfs_c.is_file():
+            content = self._read(selinuxfs_c)
+            pattern = re.compile(
+                r"(\tsusfs_security_compute_av_user\([^;\n]+&avd\);\n)(?!\tavd\.seqno = 1;\n)"
+            )
+            updated, count = pattern.subn(r"\1\tavd.seqno = 1;\n", content, count=1)
+            if count:
+                self._write(selinuxfs_c, updated)
+                logger.info("SUSFS selinux_hide: susfs_sel_write_access 固定 avd.seqno = 1 (%s)", selinuxfs_c)
 
     def apply_sukisu_patches(self):
         logger.info("=== 应用 SukiSU 附加补丁 ===")

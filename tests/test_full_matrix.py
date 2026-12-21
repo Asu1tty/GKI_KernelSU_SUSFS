@@ -731,6 +731,125 @@ class FullMatrixTests(unittest.TestCase):
             self.assertEqual(1, lsm_text.count('#define KSU_LSM_ENABLED 1,'))
             self.assertIn('\t\tKSU_LSM_ENABLED)', lsm_text)
 
+    def test_selinux_hide_semantics_and_susfs_fixes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = BuildConfig('android14', '6.1', '145', '2025-09')
+            builder = KernelBuilder(cfg, tmp)
+            kdir = builder.work_dir / 'KernelSU/kernel'
+            (kdir / 'feature').mkdir(parents=True)
+            (kdir / 'selinux').mkdir(parents=True)
+
+            hide_h = kdir / 'feature/selinux_hide.h'
+            hide_h.write_text(
+                '\thit = ksu_hide_type_filter(&src, poison);\n'
+                '\thit |= ksu_hide_type_filter(&tgt, poison);\n'
+                '\n'
+                '\tif (mode == KSU_HIDE_QUERY_TRANS) {\n'
+                '\t\thit |= ksu_hide_type_filter(&task, poison);\n'
+                '\t} else if (mode == KSU_HIDE_QUERY_ACCESS) {\n'
+                '\t\thit |= ksu_hide_rule_filter(&src, &tgt, poison);\n'
+                '\t}\n'
+                '\treturn hit;\n'
+            )
+
+            sepolicy_c = kdir / 'selinux/sepolicy.c'
+            sepolicy_c.write_text(
+                '#define KSU_SUPPORT_ADD_TYPE\n\n'
+                '#ifdef CONFIG_KSU_SUSFS\n'
+                'extern int susfs_add_sus_avd_allowed_by_type(u32 s_type, u32 t_type, u32 c_type, u32 orig_avd_allowed);\n'
+                'extern int susfs_add_sus_type(const char *secctx, u32 type_value);\n'
+                '#endif // CONFIG_KSU_SUSFS\n'
+                'static bool add_rule_raw(void) {\n'
+                '#ifdef CONFIG_KSU_SUSFS\n'
+                '\t\t// track the allowed bits before inversion, SUSFS evades avc log\n'
+                '\t\t// spoofing based on this per type/class bitmap\n'
+                '\t\tsusfs_add_sus_avd_allowed_by_type(src->value, tgt->value, cls->value, node->datum.u.data);\n'
+                '#endif // CONFIG_KSU_SUSFS\n'
+                '}\n'
+            )
+
+            builder._fix_kernelsu_newer_kernels()
+            builder._fix_kernelsu_newer_kernels()
+
+            hide_text = hide_h.read_text()
+            self.assertIn('ksu_hide_type_filter(&src, poison);', hide_text)
+            self.assertIn('ksu_hide_type_filter(&tgt, poison);', hide_text)
+            self.assertIn('ksu_hide_type_filter(&task, poison);', hide_text)
+            self.assertNotIn('ksu_hide_rule_filter(&src, &tgt, poison)', hide_text)
+
+            sep_text = sepolicy_c.read_text()
+            self.assertEqual(1, sep_text.count('static u32 ksu_susfs_compute_effective_allowed'))
+            self.assertEqual(1, sep_text.count('if (effect == AVTAB_ALLOWED) {'))
+            self.assertIn('ksu_susfs_record_orig_avd(db, src, tgt, cls);', sep_text)
+
+            common_dir = builder.work_dir / 'common'
+            susfs_c = common_dir / 'fs/susfs.c'
+            susfs_c.parent.mkdir(parents=True)
+            susfs_c.write_text(
+                'struct st_susfs_sus_type_hlist {\n'
+                '\tstruct hlist_node                       node;\n'
+                '};\n'
+                '\n'
+                'int susfs_add_sus_type(const char *secctx, u32 type_value) {\n'
+                '\tstruct st_susfs_sus_type_hlist *new_entry, *tmp_entry;\n'
+                '\tstruct hlist_node *tmp_hlist_node;\n'
+                '\tint err = 0;\n'
+                '\n'
+                '\tmutex_lock(&susfs_mutex_lock_sus_type);\n'
+                '\thash_for_each_possible_safe(SUS_TYPE_HLIST, tmp_entry, tmp_hlist_node, node, type_value) {\n'
+                '\t\tSUSFS_LOGE("secctx \'%s\', type_value \'%u\', was added before already\\n",\n'
+                '\t\t\tsecctx, type_value);\n'
+                '\t\terr = -EINVAL;\n'
+                '\t\tgoto unlock;\n'
+                '\t}\n'
+                '\n'
+                '\tnew_entry = kzalloc(sizeof(struct st_susfs_sus_type_hlist), GFP_KERNEL);\n'
+                '\tif (!new_entry) {\n'
+                '\t\terr = -ENOMEM;\n'
+                '\t\tgoto unlock;\n'
+                '\t}\n'
+                '\n'
+                '\thash_add_rcu(SUS_TYPE_HLIST, &new_entry->node, type_value);\n'
+                '\tSUSFS_LOGI("secctx \'%s\', type \'%u\', has been added to SUS_TYPE_HLIST\\n",\n'
+                '\t\t\t\t\tsecctx, type_value);\n'
+                'unlock:\n'
+                '\tmutex_unlock(&susfs_mutex_lock_sus_type);\n'
+                '\treturn err;\n'
+                '}\n'
+                '\n'
+                'bool susfs_is_sus_type_rcu(u32 type_value) {\n'
+                '\tstruct st_susfs_sus_type_hlist *entry = NULL;\n'
+                '\n'
+                '\thash_for_each_possible_rcu(SUS_TYPE_HLIST, entry, node, type_value) {\n'
+                '\t\treturn true;\n'
+                '\t}\n'
+                '\treturn false;\n'
+                '}\n'
+            )
+
+            selinuxfs_c = common_dir / 'security/selinux/selinuxfs.c'
+            selinuxfs_c.parent.mkdir(parents=True)
+            selinuxfs_c.write_text(
+                '\tsusfs_security_compute_av_user(state, ssid, tsid, tclass, &avd);\n'
+                '\n'
+                '\tlength = scnprintf(buf, SIMPLE_TRANSACTION_LIMIT, "%x", avd.allowed);\n'
+            )
+
+            builder._fix_susfs_selinux_hide(common_dir)
+            builder._fix_susfs_selinux_hide(common_dir)
+
+            susfs_text = susfs_c.read_text()
+            self.assertIn('if (entry->type_value == type_value)', susfs_text)
+            self.assertIn('new_entry->type_value = type_value;', susfs_text)
+            selinuxfs_text = selinuxfs_c.read_text()
+            self.assertEqual(1, selinuxfs_text.count('\tavd.seqno = 1;\n'))
+
+            # Also verify >= 6.6 signature (no state arg)
+            selinuxfs_c.write_text('\tsusfs_security_compute_av_user(ssid, tsid, tclass, &avd);\n')
+            builder._fix_susfs_selinux_hide(common_dir)
+            builder._fix_susfs_selinux_hide(common_dir)
+            self.assertEqual(1, selinuxfs_c.read_text().count('\tavd.seqno = 1;\n'))
+
 
 if __name__ == '__main__':
     unittest.main()
